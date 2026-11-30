@@ -852,7 +852,7 @@ details.factors .field input, details.factors .field select { font: 600 15px var
 
 /* ── Compare (#compare): up to three saved options ──────────────────────── */
 body[data-view="compare"] > .top, body[data-view="campus"] > .top { display: none; }
-.ws-cmp { display: inline-flex; gap: 8px; align-items: center; }
+.ws-cmp, .ws-base { display: inline-flex; gap: 8px; align-items: center; }
 .ws-cmp a.btn { text-decoration: none; }
 .cmp .ws-head { position: sticky; top: 0; z-index: 3; }
 .cmp-body { max-width: 1240px; margin: 0 auto; padding: 24px 24px 56px; display: flex; flex-direction: column; gap: 16px; }
@@ -960,7 +960,7 @@ body[data-view="compare"] > .top, body[data-view="campus"] > .top { display: non
   .ws-head { gap: 8px 10px; }
   .ws-head .btn { padding-left: 14px; padding-right: 14px; }
 }
-@media (min-width: 901px) and (max-width: 1499px) { .ws .ws-head .brand-title { display: none; } }
+@media (min-width: 901px) and (max-width: 1599px) { .ws .ws-head .brand-title { display: none; } }
 /* Project file: Save project / Open project */
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 .proj-menu { position: relative; }
@@ -982,3 +982,7 @@ body[data-view="compare"] > .top, body[data-view="campus"] > .top { display: non
   width: max-content; max-width: min(560px, calc(100vw - 32px)); padding: 12px 16px; border-radius: var(--radius-card);
   background: var(--ink); color: #fff; font: 500 14px/1.4 var(--font); box-shadow: 0 4px 16px rgba(0, 0, 0, .2); }
 .project-msg.err { background: var(--bad); }
+.ws-base { gap: 2px; }
+.ws-head .btn.base-x { flex: 0 0 auto; min-width: 44px; padding: 0 8px; font-size: 22px; line-height: 1; text-decoration: none; }
+.cmp-name-base, .cmp-name-base:hover { display: inline-block; border-color: transparent; }
+.cmp-card.cmp-base { box-shadow: inset 0 4px 0 var(--ink); }
