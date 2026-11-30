@@ -658,7 +658,7 @@
       h += 'No instant estimate here: the trained model for ' + esc(D.archetypes.types[S.type].label) + ' in ' + esc(stationById(S.station).label) +
         ' missed the accuracy limit on its independent test against ' + res.failed.n + ' fresh EnergyPlus runs (worst 95th-percentile error ' +
         fmt(res.failed.worst, 1) + '%, limit ' + fmt(res.failed.limit, 1) + '%).<br>' +
-        (engineOn ? 'Click <b>Run EnergyPlus</b> to calculate this scenario.' : esc((S.engine && S.engine.reason) || 'EnergyPlus cannot run in this browser.'));
+        (engineOn ? 'Click <b>Run full simulation</b> to calculate this scenario.' : esc((S.engine && S.engine.reason) || 'EnergyPlus cannot run in this browser.'));
     } else if (res.reason === 'incompatible') {
       h += 'The trained model for this building type and station was fitted by an older version of the tool.<br>' +
         'Re-run <code>python engine/fit_surrogate.py</code> (no new EnergyPlus runs needed), then reload this page.';
@@ -666,10 +666,10 @@
       h += 'The instant estimate was trained with these inputs held fixed, and you have changed them: ' + res.fixedDiffs.map(function (d) {
         if (ADIA_LABEL[d.input]) return '<b>' + esc(ADIA_LABEL[d.input]) + '</b> (not varied in this model\'s training runs)';
         return '<b>' + esc(d.input) + '</b> (trained ' + esc(d.trained === null ? 'none' : d.trained) + ', now ' + esc(d.value === null ? 'none' : d.value) + ')';
-      }).join(', ') + '.<br>Click <b>Run EnergyPlus</b> for this scenario.';
+      }).join(', ') + '.<br>Click <b>Run full simulation</b> for this scenario.';
     } else {
       h += 'No trained model for ' + esc(D.archetypes.types[S.type].label) + ' in ' + esc(stationById(S.station).label) + ' yet.<br>' +
-        (engineOn ? 'Click <b>Run EnergyPlus</b> to calculate this scenario.' : esc((S.engine && S.engine.reason) || 'EnergyPlus cannot run in this browser.'));
+        (engineOn ? 'Click <b>Run full simulation</b> to calculate this scenario.' : esc((S.engine && S.engine.reason) || 'EnergyPlus cannot run in this browser.'));
     }
     return h + '</div>';
   }
@@ -1607,7 +1607,7 @@
       } else if (S.rightOnly) refreshRight();
       else refreshInputs();
       S.rebuild = false; S.rightOnly = false;
-      cmpButtons();
+      cmpButtons(); baseButtons();
     } else if (v === 'compare') {
       el.innerHTML = compareView();
     } else if (v === 'campus') {
@@ -1935,7 +1935,7 @@
       '<svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><rect x="1" y="1" width="30" height="30" rx="6" fill="#15202B"/><path d="M9 22V12l7-4 7 4v10" fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round"/><path d="M13 22v-5h6v5" fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round"/></svg>' +
       '<span class="brand-title">Peak Load Tool</span></a><span class="ctx-chip">' + icon((TYPE_UI[S.type] || {}).icon, 'ico-xs') + esc(D.archetypes.types[S.type].label) + ' · ' + esc(st.label) + '</span>' +
       '<a class="chg" href="#start">Change</a><a class="chg" href="#campus">Campus</a><span class="ws-sp"></span><div id="ws-units">' + unitsToggle() + '</div>' +
-      '<button type="button" class="btn text" id="b-reset">Reset to typical</button><button type="button" class="btn secondary" id="b-base">Save as baseline</button>' +
+      '<button type="button" class="btn text" id="b-reset">Reset to typical</button><span id="ws-base" class="ws-base">' + baseButtonsHtml() + '</span>' +
       '<span id="ws-cmp" class="ws-cmp">' + cmpButtonsHtml() + '</span>' +
       projectButtons() + '<button type="button" class="btn" id="b-report">Download report</button></header>' +
       '<div class="ws-tabs" role="tablist" aria-label="Workspace"><button type="button" role="tab" data-wstab="inputs" aria-selected="' + (tab === 'inputs') + '">Inputs</button>' +
@@ -2272,13 +2272,22 @@
     return -1;
   }
   function cmpButtonsHtml() {
-    var n = S.compare.length, at = cmpSavedIndex(), save;
+    var n = S.compare.length, at = cmpSavedIndex(), save, nAll = n + (S.baseline ? 1 : 0);
     if (at >= 0) save = '<button type="button" class="btn secondary" disabled>✓ Saved · ' + esc(S.compare[at].name) + '</button>';
     else if (n >= CMP_MAX) save = '<button type="button" class="btn secondary" disabled title="Remove one on the Compare page to save another">' + CMP_MAX + ' saved (most)</button>';
     else save = '<button type="button" class="btn secondary" id="b-cmp-save">Save to compare</button>';
-    return save + (n ? '<a class="btn' + (n >= 2 ? '' : ' secondary') + '" href="#compare">Compare (' + n + ')</a>' : '');
+    return save + (nAll ? '<a class="btn' + (nAll >= 2 ? '' : ' secondary') + '" href="#compare">Compare (' + nAll + ')</a>' : '');
   }
   function cmpButtons() { var el = document.getElementById('ws-cmp'); if (el) el.innerHTML = cmpButtonsHtml(); }
+  // Baseline: saved inputs (and their EnergyPlus run, if any) that results are compared against.
+  function baseButtonsHtml() {
+    if (!S.baseline) return '<button type="button" class="btn secondary" id="b-base" title="Keep these inputs; results then show the change from them">Save as baseline</button>';
+    var same = scenarioHash(S.baseline.sc) === scenarioHash(S.sc);
+    return (same ? '<button type="button" class="btn secondary" disabled title="These inputs are your baseline">✓ Baseline</button>'
+      : '<button type="button" class="btn secondary" id="b-base" title="Replace the baseline with the current inputs">New baseline</button>') +
+      '<button type="button" class="btn text base-x" id="b-clear" title="Clear the baseline" aria-label="Clear the baseline">×</button>';
+  }
+  function baseButtons() { var el = document.getElementById('ws-base'); if (el) el.innerHTML = baseButtonsHtml(); }
   function cmpSave() {
     if (S.compare.length >= CMP_MAX || cmpSavedIndex() >= 0) return;
     var used = S.compare.map(function (o) { return o.name; });
@@ -2288,14 +2297,20 @@
     S.compare.push({name: 'Option ' + letter, type: S.type, station: S.station, czOverride: S.czOverride, sc: JSON.parse(JSON.stringify(S.sc)), ep: ep});
     save(); cmpButtons();
   }
-  function cmpOpen(i) {
-    var o = S.compare[i];
+  function cmpOpen(i) {               // i = -1 opens the baseline
+    var o = i < 0 ? baselineOption() : S.compare[i];
     if (!o) return;
     S.type = o.type; S.station = o.station; S.czOverride = o.czOverride || null;
     var d = C.defaults(D, S.type, o.sc.climate_zone);
     S.prov = d.provenance; S.verify = d.verify; S.defaults = d.scenario;
     S.sc = JSON.parse(JSON.stringify(o.sc)); S.ep = o.ep; S.custom = {}; S.rebuild = true;
     location.hash = '#workspace';
+  }
+  function baselineOption() {
+    if (!S.baseline) return null;
+    var sc = S.baseline.sc;
+    return {name: 'Baseline', type: S.baseline.type || sc.type || S.type, station: S.baseline.station || sc.station || S.station,
+      czOverride: S.baseline.czOverride || null, sc: sc, ep: S.baseline.ep};
   }
   function cmpResult(o) {
     var res = resultFor(o.sc, o.ep);
@@ -2368,20 +2383,23 @@
       '</tr></thead><tbody>' + rows + '</tbody></table></div></section>';
   }
   function compareView() {
-    var gs = S.compare.map(function (o) { return {o: o, g: cmpResult(o)}; });
+    var gs = S.compare.map(function (o, i) { return {o: o, g: cmpResult(o), idx: i}; });
+    var bo = baselineOption();
+    if (bo) gs.unshift({o: bo, g: cmpResult(bo), base: true});
     var h = '<div class="cmp"><header class="ws-head"><a class="brand" href="#start" aria-label="Peak Load Tool, start page">' +
       '<svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><rect x="1" y="1" width="30" height="30" rx="6" fill="#15202B"/><path d="M9 22V12l7-4 7 4v10" fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round"/><path d="M13 22v-5h6v5" fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round"/></svg>' +
       '<span class="brand-title">Peak Load Tool</span></a><span class="ws-sp"></span><div id="ws-units">' + unitsToggle() + '</div>' +
       (gs.length ? '<button type="button" class="btn text" id="b-cmp-clear">Clear all</button>' : '') +
       '<a class="btn" href="#workspace">Back to editing</a></header><div class="wrap cmp-body"><h1 class="cmp-title">Compare options</h1>';
-    if (!gs.length) return h + '<p class="sub">Nothing saved yet. In the workspace, select <b>Save to compare</b> for each option you want to see side by side (up to ' + CMP_MAX + ').</p></div></div>';
+    if (!gs.length) return h + '<p class="sub">Nothing saved yet. In the workspace, select <b>Save as baseline</b> for your starting point and <b>Save to compare</b> for each option you want to see side by side (up to ' + CMP_MAX + ').</p></div></div>';
     if (gs.length < 2 || (S.cmpAll && gs.length < 2)) S.cmpAll = gs.length < 2 ? true : S.cmpAll;
-    h += '<p class="sub">' + (gs.length < 2 ? 'Save another option in the workspace to compare it with this one. ' : 'Changes are shown against ' + esc(gs[0].o.name) + '. ') +
+    h += '<p class="sub">' + (gs.length < 2 ? 'Save another option in the workspace to compare it with this one. ' : 'Changes are shown against ' + (gs[0].base ? 'your baseline' : esc(gs[0].o.name)) + '. ') +
       'Design condition: cooling ' + S.coolPct + '%, heating ' + S.heatPct + '%.</p>';
     h += '<div class="cmp-cards" style="--n:' + gs.length + '">';
     gs.forEach(function (x, i) {
       var g = x.g, ep = g && g.source === 'energyplus';
-      h += '<article class="card cmp-card"><div class="cmp-ch"><input class="cmp-name" id="cmp-name-' + i + '" value="' + esc(x.o.name) + '" maxlength="40" aria-label="Name of this option">' +
+      h += '<article class="card cmp-card' + (x.base ? ' cmp-base' : '') + '"><div class="cmp-ch">' + (x.base ? '<span class="cmp-name cmp-name-base">Baseline</span>'
+        : '<input class="cmp-name" id="cmp-name-' + x.idx + '" value="' + esc(x.o.name) + '" maxlength="40" aria-label="Name of this option">') +
         (g ? '<span class="badge-src ' + (ep ? 'ep' : (g.failed ? 'ind' : 'sur')) + '">' + srcText(g) + '</span>' : '') + '</div>' +
         '<p class="cmp-ctx">' + esc(D.archetypes.types[x.o.type].label) + ' · ' + esc(stationById(x.o.station).label) + '</p>';
       if (!g) h += '<p class="sub">No instant estimate for this option. Open it and run a full simulation.</p>';
@@ -2391,7 +2409,8 @@
           '<span class="cmp-pn">' + fmt(cool ? capC(w) : capH(w), cool && isIP() ? 1 : 0) + '<em>' + (cool ? uC() : uH()) + '</em></span>' +
           (c != null ? '<span class="cmp-cost">Equipment $' + fmt(c, 0) + '</span>' : '') + (i ? cmpDelta(kind, g, gs[0].g, gs[0].o.name) : '') + '</div>';
       });
-      h += '<div class="actions"><button type="button" class="btn secondary" data-cmp-open="' + i + '">Open</button><button type="button" class="btn text" data-cmp-del="' + i + '">Remove</button></div></article>';
+      h += '<div class="actions">' + (x.base ? '<button type="button" class="btn secondary" data-cmp-base-open="1">Open</button><button type="button" class="btn text" data-base-clear="1">Clear baseline</button>'
+        : '<button type="button" class="btn secondary" data-cmp-open="' + x.idx + '">Open</button><button type="button" class="btn text" data-cmp-del="' + x.idx + '">Remove</button>') + '</div></article>';
     });
     h += '</div><section class="card cmp-graph"><h2>Where each peak comes from</h2><p class="sub">Bars share one scale, so their lengths compare directly.</p>' +
       cmpBars('cooling', gs) + cmpBars('heating', gs) + '</section>';
@@ -2585,7 +2604,7 @@
       if (g.source === 'surrogate') h += surrogateNotes(res, g);
       if (g.cf !== 1 || g.hf !== 1) h += '<div class="note info">Includes sizing factors: cooling ×' + fmt(g.cf, 2) + ', heating ×' + fmt(g.hf, 2) + '.</div>';
       if (b && b.source !== g.source) h += '<div class="note warn">Your baseline and these results come from different sources (' + b.source + ' vs ' + g.source + '). Compare like with like before quoting the difference.</div>';
-    } else h += '<div class="note warn">' + noResultHtml(res) + '</div>';
+    } else h += '<div class="note warn">' + noResultHtml(res) + (S.baseline && engineOn ? '<p class="sub">The comparison with your baseline appears once this scenario has a result.</p>' : '') + '</div>';
     // Each section sits in a row with a brief explanation beside it (below it when the pane is narrow).
     function row(main, title, text) {
       return '<div class="rrow"><div class="rrow-main">' + main + '</div><aside class="rrow-note"><h3>' + esc(title) + '</h3>' + text + '</aside></div>';
@@ -2627,6 +2646,7 @@
     if (po) { var y = po.scrollTop; po.innerHTML = rightPane(); po.scrollTop = y; }
     var tl = document.getElementById('tab-results');
     if (tl) tl.textContent = tabLabel();
+    baseButtons();
     watchPeaks();
   }
   // The results header stays at the top of the pane; once the answer cards
@@ -2917,9 +2937,11 @@
       }
     }
     else if (t.id === 'b-base') {
-      S.baseline = {sc: JSON.parse(JSON.stringify(S.sc)), ep: S.ep && S.ep.hash === scenarioHash(S.sc) ? S.ep : null};
+      S.baseline = {sc: JSON.parse(JSON.stringify(S.sc)), ep: S.ep && S.ep.hash === scenarioHash(S.sc) ? S.ep : null,
+        type: S.type, station: S.station, czOverride: S.czOverride};
       render();
-    } else if (t.id === 'b-clear') { S.baseline = null; render(); }
+      projectMsg('Baseline saved' + (S.baseline.ep ? ' with its EnergyPlus run' : '') + '. Change any input: results then show the difference from it.', false);
+    } else if (t.id === 'b-clear') { S.baseline = null; render(); projectMsg('Baseline cleared.', false); }
     else if (t.id === 'b-cmp-save') cmpSave();
     else if (t.getAttribute('data-adia')) { var ak = t.getAttribute('data-adia'); S.sc[ak] = !S.sc[ak]; S.rebuild = true; render(); }
     else if (t.getAttribute('data-hide-measure')) { S.hiddenMeasures[t.getAttribute('data-hide-measure')] = true; save(); refreshRight(); }
@@ -2935,8 +2957,10 @@
     else if (t.id === 'b-cp-clear') { S.campus.list = []; S.campus.ep = {}; S.campus.error = null; render(); }
     else if (t.id === 'b-cp-run') campusRun();
     else if (t.getAttribute('data-cmp-open')) cmpOpen(+t.getAttribute('data-cmp-open'));
+    else if (t.getAttribute('data-cmp-base-open')) cmpOpen(-1);
+    else if (t.getAttribute('data-base-clear')) { S.baseline = null; render(); projectMsg('Baseline cleared.', false); }
     else if (t.getAttribute('data-cmp-del')) { S.compare.splice(+t.getAttribute('data-cmp-del'), 1); render(); }
-    else if (t.id === 'b-cmp-clear') { S.compare = []; render(); }
+    else if (t.id === 'b-cmp-clear') { S.compare = []; S.baseline = null; render(); }
     else if (t.id === 'b-cmp-all') { S.cmpAll = !S.cmpAll; render(); }
     else if (t.getAttribute('data-proj') === 'save') { download(projectName(), projectText(), 'application/json'); projectMsg('Project saved to your downloads. To continue later, choose Project, then Open a project file.', false); }
     else if (t.id === 'b-report') { var rh = reportHtml(); if (rh) download('peak-load-report-' + S.type + '-' + S.station + '.html', rh, 'text/html'); }
