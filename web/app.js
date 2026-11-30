@@ -256,39 +256,177 @@
     S.sc.station = S.station;
   }
 
+  // Everything the page remembers between visits. The same object is the
+  // content of a project file (Project menu).
+  function snapshot() {
+    return {type: S.type, station: S.station, czOverride: S.czOverride,
+      coolPct: S.coolPct, heatPct: S.heatPct, sc: S.sc, baseline: S.baseline, tab: S.tab, bdMode: S.bdMode, units: S.units,
+      showSources: S.showSources, plant: S.plant, rates: S.rates, energy: S.energy, annual: S.annual, compare: S.compare, sys: S.sys, hiddenMeasures: S.hiddenMeasures, infFacade: S.infFacade,
+      campus: {station: S.campus.station, list: S.campus.list, ep: S.campus.ep}};
+  }
+
   function save() {
     try {
-      localStorage.setItem(STORE_KEY, JSON.stringify({type: S.type, station: S.station, czOverride: S.czOverride,
-        coolPct: S.coolPct, heatPct: S.heatPct, sc: S.sc, baseline: S.baseline, tab: S.tab, bdMode: S.bdMode, units: S.units,
-        showSources: S.showSources, plant: S.plant, rates: S.rates, energy: S.energy, annual: S.annual, compare: S.compare, sys: S.sys, hiddenMeasures: S.hiddenMeasures, infFacade: S.infFacade,
-        campus: {station: S.campus.station, list: S.campus.list, ep: S.campus.ep}}));
+      localStorage.setItem(STORE_KEY, JSON.stringify(snapshot()));
     } catch (e) { /* storage unavailable: state just isn't remembered */ }
   }
 
-  function restore() {
-    try {
-      var s = JSON.parse(localStorage.getItem(STORE_KEY) || 'null');
-      if (!s || !D.archetypes.types[s.type]) return false;
-      S.type = s.type; S.station = stationById(s.station).id; S.czOverride = s.czOverride || null;
-      S.coolPct = s.coolPct || '0.4'; S.heatPct = s.heatPct || '99.6';
-      S.units = s.units === 'si' ? 'si' : 'ip';
-      S.tab = s.tab === 'details' ? 'details' : 'summary'; S.bdMode = s.bdMode === 'pct' ? 'pct' : 'abs';
-      S.showSources = false;
-      if (s.plant) S.plant = s.plant;
-      if (s.rates) S.rates = {cooling: s.rates.cooling || {}, heating: s.rates.heating || {}};
-      if (s.energy) Object.keys(S.energy).forEach(function (k) { if (s.energy[k] !== undefined) S.energy[k] = s.energy[k]; });
-      S.annual = s.annual || null;
-      var d = C.defaults(D, S.type, s.sc.climate_zone);
-      S.prov = d.provenance; S.verify = d.verify; S.defaults = d.scenario;
-      S.sc = s.sc; S.baseline = s.baseline || null;
-      S.compare = Array.isArray(s.compare) ? s.compare.slice(0, CMP_MAX) : [];
-      S.hiddenMeasures = s.hiddenMeasures && typeof s.hiddenMeasures === 'object' ? s.hiddenMeasures : {};
-      S.infFacade = typeof s.infFacade === 'number' ? s.infFacade : null;
-      if (s.sys) ['vavMin', 'lossC', 'lossH'].forEach(function (k) { if (s.sys[k] != null) S.sys[k] = s.sys[k]; });
-      if (s.campus) { S.campus.station = s.campus.station || null; S.campus.list = s.campus.list || []; S.campus.ep = s.campus.ep || {}; }
-      return true;
-    } catch (e) { return false; }
+  function applyState(s) {
+    if (!s || !D.archetypes.types[s.type] || !s.sc || envZones().indexOf(s.sc.climate_zone) < 0) return false;
+    S.type = s.type; S.station = stationById(s.station).id; S.czOverride = envZones().indexOf(s.czOverride) >= 0 ? s.czOverride : null;
+    S.coolPct = ['0.4', '1', '2'].indexOf(s.coolPct) >= 0 ? s.coolPct : '0.4';
+    S.heatPct = ['99.6', '99'].indexOf(s.heatPct) >= 0 ? s.heatPct : '99.6';
+    S.units = s.units === 'si' ? 'si' : 'ip';
+    S.tab = s.tab === 'details' ? 'details' : 'summary'; S.bdMode = s.bdMode === 'pct' ? 'pct' : 'abs';
+    S.showSources = false;
+    if (s.plant) S.plant = s.plant;
+    if (s.rates) S.rates = {cooling: s.rates.cooling || {}, heating: s.rates.heating || {}};
+    if (s.energy) Object.keys(S.energy).forEach(function (k) { if (s.energy[k] !== undefined) S.energy[k] = s.energy[k]; });
+    S.annual = s.annual || null;
+    var d = C.defaults(D, S.type, s.sc.climate_zone);
+    S.prov = d.provenance; S.verify = d.verify; S.defaults = d.scenario;
+    S.sc = s.sc; S.baseline = s.baseline || null;
+    S.compare = Array.isArray(s.compare) ? s.compare.slice(0, CMP_MAX) : [];
+    S.hiddenMeasures = s.hiddenMeasures && typeof s.hiddenMeasures === 'object' ? s.hiddenMeasures : {};
+    S.infFacade = typeof s.infFacade === 'number' ? s.infFacade : null;
+    if (s.sys) ['vavMin', 'lossC', 'lossH'].forEach(function (k) { if (s.sys[k] != null) S.sys[k] = s.sys[k]; });
+    if (s.campus) { S.campus.station = s.campus.station || null; S.campus.list = s.campus.list || []; S.campus.ep = s.campus.ep || {}; }
+    return true;
   }
+
+  function restore() {
+    try { return applyState(JSON.parse(localStorage.getItem(STORE_KEY) || 'null')); } catch (e) { return false; }
+  }
+
+  // ── Project file ───────────────────────────────────────────────────────
+  // A project file holds the inputs and settings (the snapshot above), not
+  // simulation results: instant estimates come back at once, and EnergyPlus
+  // runs are repeated with one click. A file may come from anywhere, so every
+  // value is checked against what the page itself can produce before use.
+  var PROJECT_FORMAT = 'peak-load-tool.project', PROJECT_VERSION = 1;
+
+  function projectText() {
+    var st = JSON.parse(JSON.stringify(snapshot()));
+    st.annual = null; st.campus.ep = {};
+    if (st.baseline) st.baseline.ep = null;
+    st.compare.forEach(function (o) { o.ep = null; });
+    return JSON.stringify({format: PROJECT_FORMAT, version: PROJECT_VERSION, saved: new Date().toISOString(),
+      note: 'Peak Load Tool project: inputs and settings. Open it in the tool with Project, then Open a project file.', state: st}, null, 1);
+  }
+
+  function projectName() {
+    var t = (D.archetypes.types[S.type].label + ' ' + stationById(S.station).label).toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+    return 'peak-load-' + t + '-' + new Date().toISOString().slice(0, 10) + '.peakload.json';
+  }
+
+  function okNum(v) { return typeof v === 'number' && isFinite(v); }
+  function numText(v) {                    // an input box's value: a number, or '' when blank
+    if (okNum(v)) return v;
+    return typeof v === 'string' && v.trim() !== '' && isFinite(+v) ? v.trim() : '';
+  }
+  function okStation(id) { return D.stations.some(function (x) { return x.id === id; }); }
+
+  // A scenario from a file: only the fields and value types the page uses;
+  // anything missing takes the building type's default.
+  function cleanScenario(sc, type, station) {
+    if (!sc || typeof sc !== 'object' || Array.isArray(sc) || envZones().indexOf(sc.climate_zone) < 0) return null;
+    var d = C.defaults(D, type, sc.climate_zone).scenario, out = {};
+    Object.keys(sc).forEach(function (k) {
+      if (k === 'type' || k === 'climate_zone' || k === 'station') return;
+      var v = sc[k], t = typeof d[k];
+      if (okNum(v) ? (t === 'number' || t === 'object' || t === 'undefined')
+        : typeof v === 'boolean' ? (t === 'boolean' || t === 'undefined')
+        : v === null && t === 'object') out[k] = v;
+    });
+    Object.keys(d).forEach(function (k) { if (!(k in out)) out[k] = d[k]; });
+    out.type = type; out.climate_zone = sc.climate_zone; out.station = station;
+    return out;
+  }
+
+  function cleanProject(f) {
+    if (!f || f.format !== PROJECT_FORMAT || !f.state || typeof f.state !== 'object') throw new Error('This is not a Peak Load Tool project file.');
+    if (!(f.version <= PROJECT_VERSION)) throw new Error('This project was saved by a newer version of the tool. Open it there, or update this page.');
+    var s = f.state, type = s.type;
+    if (!D.archetypes.types[type]) throw new Error('The building type in this project is not in this version of the tool.');
+    if (!okStation(s.station)) throw new Error('The location in this project is not in this version of the tool.');
+    var sc = cleanScenario(s.sc, type, s.station);
+    if (!sc) throw new Error('The building inputs in this project could not be read.');
+    var plant = {}, rates = {cooling: {}, heating: {}};
+    ['cooling', 'heating'].forEach(function (k) {
+      plant[k] = s.plant && PLANTS[k].indexOf(s.plant[k]) >= 0 ? s.plant[k] : PLANTS[k][0];
+      var r = s.rates && s.rates[k];
+      if (r && typeof r === 'object') PLANTS[k].forEach(function (p) { var v = numText(r[p]); if (v !== '') rates[k][p] = v; });
+    });
+    var energy = {};
+    Object.keys(S.energy).forEach(function (k) {
+      var v = s.energy && s.energy[k];
+      energy[k] = k === 'heatSource' ? (['gas', 'electric', 'heatpump'].indexOf(v) >= 0 ? v : 'gas') : numText(v);
+    });
+    var sys = {};
+    ['vavMin', 'lossC', 'lossH'].forEach(function (k) { sys[k] = numText(s.sys && s.sys[k]); });
+    var hidden = {};
+    if (s.hiddenMeasures && typeof s.hiddenMeasures === 'object') Object.keys(s.hiddenMeasures).forEach(function (k) {
+      if (s.hiddenMeasures[k] === true && /^[\w.|-]{1,80}$/.test(k)) hidden[k] = true;
+    });
+    var compare = (Array.isArray(s.compare) ? s.compare : []).slice(0, CMP_MAX).map(function (o, i) {
+      if (!o || !D.archetypes.types[o.type] || !okStation(o.station)) return null;
+      var osc = cleanScenario(o.sc, o.type, o.station);
+      return osc && {name: String(o.name || 'Option ' + (i + 1)).slice(0, 40), type: o.type, station: o.station,
+        czOverride: envZones().indexOf(o.czOverride) >= 0 ? o.czOverride : null, sc: osc, ep: null};
+    }).filter(Boolean);
+    var bsc = s.baseline && cleanScenario(s.baseline.sc, type, s.station);
+    var cst = s.campus && okStation(s.campus.station) ? s.campus.station : null;
+    var list = (s.campus && Array.isArray(s.campus.list) ? s.campus.list : []).slice(0, 100).map(function (b, i) {
+      if (!b || !D.archetypes.types[b.type] || !(okNum(b.gfa_m2) && b.gfa_m2 > 0) || !(okNum(b.n_floors) && b.n_floors >= 1)) return null;
+      return {name: String(b.name || 'Building ' + (i + 1)).slice(0, 60), type: b.type, gfa_m2: b.gfa_m2, n_floors: Math.round(b.n_floors),
+        sc: b.sc && cst ? cleanScenario(b.sc, b.type, cst) : null};
+    }).filter(Boolean);
+    return {type: type, station: s.station, czOverride: s.czOverride, coolPct: s.coolPct, heatPct: s.heatPct, sc: sc,
+      baseline: bsc ? {sc: bsc, ep: null} : null, tab: s.tab, bdMode: s.bdMode, units: s.units, plant: plant, rates: rates,
+      energy: energy, annual: null, compare: compare, sys: sys, hiddenMeasures: hidden,
+      infFacade: okNum(s.infFacade) && s.infFacade >= 0 ? s.infFacade : null, campus: {station: cst, list: list, ep: {}}};
+  }
+
+  function openProject(file) {
+    if (!file) return;
+    if (file.size > 5e6) { projectMsg('That file is too large to be a project file.', true); return; }
+    var rd = new FileReader();
+    rd.onerror = function () { projectMsg('The file could not be read.', true); };
+    rd.onload = function () {
+      var st;
+      try { st = cleanProject(JSON.parse(rd.result)); } catch (e) {
+        projectMsg(e instanceof SyntaxError ? 'This is not a Peak Load Tool project file.' : e.message, true); return;
+      }
+      // Clear everything tied to the previous project before loading.
+      S.ep = null; S.epSens = null; S.epSensRunning = null; S.epSensError = null; S.runError = null; S.annualError = null;
+      S.custom = {}; S.rebuild = true; S.opt.result = null; S.campus.error = null;
+      applyState(st);
+      save();
+      projectMsg('Opened ' + file.name.slice(0, 80) + '. Inputs and settings are restored. EnergyPlus results are not kept in project files: run them again if you need them.', false);
+      if (location.hash === '#workspace') route(); else location.hash = '#workspace';
+    };
+    rd.readAsText(file);
+  }
+
+  // Short confirmation or error after saving or opening a project.
+  function projectMsg(text, isError) {
+    var el = document.getElementById('project-msg');
+    if (!el) return;
+    el.textContent = text; el.className = 'project-msg' + (isError ? ' err' : ''); el.hidden = false;
+    clearTimeout(projectMsg.t);
+    projectMsg.t = setTimeout(function () { el.hidden = true; }, isError ? 12000 : 8000);
+  }
+
+  // "Project" menu: save this project to a file, or open one saved earlier.
+  function projectButtons() {
+    return '<details class="proj-menu"><summary class="btn text">Project</summary><div class="proj-pop">' +
+      '<button type="button" class="proj-item" data-proj="save">Save project to a file</button>' +
+      '<label class="proj-item">Open a project file…' +
+      '<input type="file" data-proj="open" accept=".json,.peakload.json,application/json" class="sr-only"></label>' +
+      '<p class="proj-hint">Saves inputs, settings, compared options and campus buildings. EnergyPlus results are not saved.</p></div></details>';
+  }
+
 
   // ── Helpers ─────────────────────────────────────────────────────────────
   function fmt(v, d) {
@@ -329,12 +467,13 @@
     }
     if (!m) return {source: 'none', reason: 'no-model'};
     // A model that missed the accuracy limit on its independent EnergyPlus test
-    // is not used: the page asks for an EnergyPlus run instead.
-    var failed = C.failedTest(m, sc.type);
-    if (failed) return {source: 'none', reason: 'failed-test', failed: failed};
+    // is still shown, labelled as indicative with its tested error, next to a
+    // one-click EnergyPlus confirmation.
+    var failed = C.failedTest(m, sc.type, sc);
     var r = C.surrogateResult(m, sc);
     if (r.incompatible) return {source: 'none', reason: 'incompatible'};
     if (r.fixedDiffs.length) return {source: 'none', reason: 'fixed', fixedDiffs: r.fixedDiffs};
+    if (failed) r.failed = failed;
     return r;
   }
 
@@ -344,7 +483,7 @@
     var cf = sc.cooling_sizing_factor, hf = sc.heating_sizing_factor;
     var c = g.cooling, h = g.heating;
     return {
-      source: result.source, gfa: sc.gfa_m2, result: result, cBlock: c, hBlock: h,
+      source: result.source, failed: result.failed || null, gfa: sc.gfa_m2, result: result, cBlock: c, hBlock: h,
       cKey: c && c.key, hKey: h && h.key,
       clg: c && c.total_w * cf, clgSens: c && c.sensible_w != null ? c.sensible_w * cf : null,
       clgLat: c && c.latent_w != null ? c.latent_w * cf : null,
@@ -473,12 +612,20 @@
       '<button type="button" data-units="ip" aria-pressed="' + isIP() + '"' + (isIP() ? ' class="on"' : '') + '>Imperial</button>' +
       '<button type="button" data-units="si" aria-pressed="' + !isIP() + '"' + (!isIP() ? ' class="on"' : '') + '>Metric</button></div>';
   }
-  function renderStatus() { document.getElementById('status').innerHTML = unitsToggle(); }
+  function renderStatus() { document.getElementById('status').innerHTML = projectButtons() + unitsToggle(); }
 
   function sourceBadge(g) {
     if (!g) return '<span class="badge none">No result</span>';
     if (g.source === 'energyplus') return '<span class="badge ep">EnergyPlus run</span>';
-    return '<span class="badge sur">Surrogate estimate</span>';
+    return '<span class="badge sur">' + (g.failed ? srcText(g) : 'Surrogate estimate') + '</span>';
+  }
+
+  // Short source label: EnergyPlus, an instant estimate, or (model above the
+  // accuracy limit on its test) an indicative estimate with that tested error.
+  function srcText(g) {
+    if (!g) return 'Needs EnergyPlus';
+    if (g.source === 'energyplus') return 'EnergyPlus';
+    return g.failed ? 'Indicative estimate · ±' + fmt(Math.ceil(g.failed.worst), 0) + '%' : 'Instant estimate';
   }
 
   function deltaHtml(cur, base, unitFmt) {
@@ -517,7 +664,7 @@
         'Re-run <code>python engine/fit_surrogate.py</code> (no new EnergyPlus runs needed), then reload this page.';
     } else if (res.reason === 'fixed') {
       h += 'The instant estimate was trained with these inputs held fixed, and you have changed them: ' + res.fixedDiffs.map(function (d) {
-        if (ADIA_LABEL[d.input]) return '<b>' + esc(ADIA_LABEL[d.input]) + '</b> (every training run had all surfaces exposed)';
+        if (ADIA_LABEL[d.input]) return '<b>' + esc(ADIA_LABEL[d.input]) + '</b> (not varied in this model\'s training runs)';
         return '<b>' + esc(d.input) + '</b> (trained ' + esc(d.trained === null ? 'none' : d.trained) + ', now ' + esc(d.value === null ? 'none' : d.value) + ')';
       }).join(', ') + '.<br>Click <b>Run EnergyPlus</b> for this scenario.';
     } else {
@@ -529,6 +676,14 @@
 
   function surrogateNotes(res, g) {
     var h = '', ho = res.model.holdout;
+    if (res.failed) {
+      return '<div class="note warn">Indicative estimate. For ' + esc(D.archetypes.types[S.type].label) + ' in ' + esc(stationById(S.station).label) +
+        ' the trained model is less accurate than the ' + fmt(res.failed.limit, 0) + '% limit: tested against ' + res.failed.n +
+        ' fresh EnergyPlus runs, 95% of its peaks were within ' + fmt(res.failed.worst, 1) + '%. Good for comparing options; click <b>Confirm with EnergyPlus</b> for design numbers.</div>' +
+        (res.extrapolated.length ? '<div class="note warn">Outside the trained range: ' + res.extrapolated.map(function (x) {
+          return esc(FEATURE_LABELS[x.feature]) + ' ' + fmt(x.value, 2) + ' (trained ' + fmt(x.min, 2) + '–' + fmt(x.max, 2) + ')';
+        }).join('; ') + '.</div>' : '');
+    }
     h += '<div class="note info">Instant estimate from a model trained on ' + res.model.n + ' EnergyPlus runs' +
       (ho ? ' and tested against ' + ho.n + ' fresh runs: worst 95th-percentile error ' +
         fmt(ho.worst_governing_p95_pct != null ? ho.worst_governing_p95_pct : ho.worst_total_p95_pct, 1) + '% (limit ' + fmt(ho.threshold_pct, 1) + '%)' : '') +
@@ -764,7 +919,7 @@
       // take the larger of the two after every move, as the optimizer does.
       var outs = heating ? [out] : ['clg_db_' + S.coolPct + '|total_w_m2', 'clg_dp_' + S.coolPct + '|total_w_m2'].filter(function (k) { return m.outputs[k]; });
       var peakOf = function (sc) { var p = C.predict(m, sc).perM2; return Math.max.apply(null, outs.map(function (k) { return p[k]; })); };
-      var failed = C.failedTest(m, S.type);
+      var failed = C.failedTest(m, S.type, sc0);
       if (failed) {
         notes += '<div class="note warn">The model for this type and station missed the accuracy limit (' + fmt(failed.worst, 1) +
           '%), so these bars are indicative: the direction and ranking are a guide, the sizes are not. Run the exact sweep below for EnergyPlus figures.</div>';
@@ -1009,7 +1164,7 @@
       return {clg: Math.max(p[names[0]], p[names[1]]) * gfa * sc0.cooling_sizing_factor, htg: p[names[2]] * gfa * sc0.heating_sizing_factor};
     }
     var r = C.optimize(levers, evaluate, {clg: isNaN(tc) ? null : tc / 100, htg: isNaN(th) ? null : th / 100});
-    o.result = {hash: scenarioHash(sc0) + '|' + S.coolPct + '|' + S.heatPct, r: r, levers: levers, failed: C.failedTest(m, S.type)};
+    o.result = {hash: scenarioHash(sc0) + '|' + S.coolPct + '|' + S.heatPct, r: r, levers: levers, failed: C.failedTest(m, S.type, sc0)};
   }
 
   function optimizerCard(g) {
@@ -1566,14 +1721,14 @@
       {k: 'n_floors', label: 'Number of floors', tech: 'Floors above grade', fx: 'both', kind: 'number'},
       {k: 'aspect_ratio', label: 'Floor plan shape', tech: 'Plan aspect ratio (length ÷ width)', fx: 'both'},
       {k: 'north_axis_deg', label: 'Which way the long sides face', tech: 'Rotation of the long axis from east', fx: 'cool'}]},
-    {id: 'envelope', title: 'Walls & windows', desc: 'How much glass there is, and how well walls, roof and windows keep heat and sun out.', qs: [
-      {k: 'adiabatic', kind: 'adiabatic', label: 'Surfaces shared with conditioned space', tech: 'Adiabatic surfaces (party walls, a floor of a larger building)', fx: 'both'},
+    {id: 'envelope', title: 'Walls, roof, floor & windows', desc: 'Which surfaces face outdoors, how well they keep heat in, and how much sun the windows let in.', qs: [
+      {k: 'wall_u', label: 'Walls', tech: 'Wall U-factor (assembly)', fx: 'both', adia: ['adiabatic_wall_n', 'adiabatic_wall_e', 'adiabatic_wall_s', 'adiabatic_wall_w']},
+      {k: 'roof_u', label: 'Roof', tech: 'Roof U-factor (assembly)', fx: 'both', adia: ['adiabatic_roof']},
+      {k: 'slab_f_factor_w_mk', label: 'Ground floor', tech: 'Slab-on-grade F-factor (edge heat loss)', fx: 'heat', kind: 'number', adia: ['adiabatic_floor']},
       {k: 'wwr', label: 'How much of the wall is glass', tech: 'Window-to-wall ratio', fx: 'both', sketch: true},
       {k: 'win_u', label: 'How well the windows keep heat in', tech: 'Window U-factor (assembly)', fx: 'both'},
       {k: 'shgc', label: 'How much sun heat the windows let in', tech: 'Solar heat gain coefficient (SHGC)', fx: 'cool'},
-      {k: 'overhang_pf', label: 'Shading over the windows', tech: 'Overhang projection factor', fx: 'cool'},
-      {k: 'wall_u', label: 'Wall insulation', tech: 'Wall U-factor (assembly)', fx: 'both'},
-      {k: 'roof_u', label: 'Roof insulation', tech: 'Roof U-factor (assembly)', fx: 'both'}]},
+      {k: 'overhang_pf', label: 'Shading over the windows', tech: 'Overhang projection factor', fx: 'cool'}]},
     {id: 'people', title: 'People & equipment', desc: 'Who and what is inside, giving off heat.', qs: [
       {k: 'm2_per_person', label: 'How busy the building is', tech: 'Floor area per person', fx: 'both'},
       {k: 'lpd_w_m2', label: 'Lighting', tech: 'Lighting power density', fx: 'cool'},
@@ -1696,11 +1851,15 @@
     return h;
   }
   function questionHtml(q) {
-    if (q.kind === 'adiabatic') return adiabaticHtml(q);
     var k = q.k, spec = fieldSpec(k), unit = spec[2], v = S.sc[k];
     var vb = S.verify[k] ? ' <span class="verify" title="Default not yet checked against its cited source">verify</span>' : '';
     var h = '<div class="qq" id="q-' + k + '"><div class="qq-head"><div class="qq-t"><span class="qq-label" id="ql-' + k + '">' + esc(q.label) + '</span>' +
       '<span class="qq-tech">' + esc(q.tech) + vb + '</span></div><div class="fxs">' + fxIcons(q.fx) + '</div></div>';
+    if (q.adia) {
+      h += adiaToggles(q);
+      // Every surface of this kind is adiabatic: its insulation is not used.
+      if (q.adia.every(function (a) { return S.sc[a]; })) return h + '</div>';
+    }
     if (q.sketch) h += '<div class="sketch" id="wwr-sketch">' + wwrSketch() + '</div>';
     if (q.kind === 'number') return h + numBox(k, q.label) + '</div>';
     var ps = presetsFor(k), sel = null;
@@ -1746,7 +1905,7 @@
     if (sec.id === 'cost') return ratesAdded() ? {t: 'Rates added', ch: true} : {t: 'Optional', ch: false};
     if (sec.id === 'system') return sysOn() ? {t: 'Added', ch: true} : {t: 'Optional', ch: false};
     var keys = [];
-    sectionQs(sec).forEach(function (q) { if (q.kind === 'adiabatic') ADIA.forEach(function (a) { keys.push(a[0]); }); else keys.push(q.k); });
+    sectionQs(sec).forEach(function (q) { keys.push(q.k); (q.adia || []).forEach(function (a) { keys.push(a); }); });
     var n = changedCount(keys);
     return {t: n ? n + (n === 1 ? ' change' : ' changes') : 'Typical', ch: n > 0};
   }
@@ -1778,7 +1937,7 @@
       '<a class="chg" href="#start">Change</a><a class="chg" href="#campus">Campus</a><span class="ws-sp"></span><div id="ws-units">' + unitsToggle() + '</div>' +
       '<button type="button" class="btn text" id="b-reset">Reset to typical</button><button type="button" class="btn secondary" id="b-base">Save as baseline</button>' +
       '<span id="ws-cmp" class="ws-cmp">' + cmpButtonsHtml() + '</span>' +
-      '<button type="button" class="btn" id="b-report">Download report</button></header>' +
+      projectButtons() + '<button type="button" class="btn" id="b-report">Download report</button></header>' +
       '<div class="ws-tabs" role="tablist" aria-label="Workspace"><button type="button" role="tab" data-wstab="inputs" aria-selected="' + (tab === 'inputs') + '">Inputs</button>' +
       '<button type="button" role="tab" data-wstab="results" aria-selected="' + (tab === 'results') + '" id="tab-results">' + esc(tabLabel()) + '</button></div>' +
       '<div class="ws-body"><section class="pane pane-in" id="pane-in" aria-label="Inputs">' + leftPane() + '</section>' +
@@ -1886,7 +2045,7 @@
     var res = resultFor(sc, null);
     if (res.source === 'none') return {sc: sc, hash: hash, src: 'none', reason: res.reason};
     var g = governed(res, sc);
-    return {sc: sc, hash: hash, src: 'surrogate', clg: g.clg, htg: g.htg};
+    return {sc: sc, hash: hash, src: 'surrogate', clg: g.clg, htg: g.htg, g: g};
   }
   function campusCoincident(rows) {
     if (!rows.length || rows.some(function (r) { return r.src !== 'energyplus'; })) return null;
@@ -1960,7 +2119,7 @@
         '<td><input class="cp-in cp-num" type="number" min="1" step="1000" data-cb="gfa" data-i="' + i + '" value="' + conv(b.gfa_m2) + '" aria-label="Floor area"></td>' +
         '<td><input class="cp-in cp-fl" type="number" min="1" max="60" step="1" data-cb="floors" data-i="' + i + '" value="' + b.n_floors + '" aria-label="Floors"></td>' +
         (r.src === 'none' ? '<td class="num">—</td><td class="num">—</td><td class="cp-src">' + (r.reason === 'loading' ? 'Loading…' : 'Needs EnergyPlus') + '</td>' :
-          '<td class="num">' + fmt(capC(r.clg), dpc) + '</td><td class="num">' + fmt(capH(r.htg), 0) + '</td><td class="cp-src">' + (r.src === 'energyplus' ? 'EnergyPlus' : 'Instant estimate') + '</td>') +
+          '<td class="num">' + fmt(capC(r.clg), dpc) + '</td><td class="num">' + fmt(capH(r.htg), 0) + '</td><td class="cp-src">' + (r.src === 'energyplus' ? 'EnergyPlus' : srcText(r.g)) + '</td>') +
         '<td><button type="button" class="btn text" data-cp-del="' + i + '" aria-label="Remove ' + esc(b.name) + '">Remove</button></td></tr>';
     });
     var ok = rows.filter(function (r) { return r.src !== 'none'; }), sumC = 0, sumH = 0;
@@ -2077,18 +2236,32 @@
     if (f.max !== undefined) a = Math.max(f.min, Math.min(f.max, a));
     S.sc.infiltration_ach = +a.toPrecision(6);
   }
-  function adiabaticHtml(q) {
-    var on = ADIA.filter(function (a) { return S.sc[a[0]]; });
-    var h = '<div class="qq" id="q-adiabatic"><div class="qq-head"><div class="qq-t"><span class="qq-label" id="ql-adiabatic">' + esc(q.label) + '</span>' +
-      '<span class="qq-tech">' + esc(q.tech) + '</span></div><div class="fxs">' + fxIcons('both') + '</div></div>' +
-      '<div class="adia" role="group" aria-labelledby="ql-adiabatic">' + ADIA.map(function (a) {
-        var v = !!S.sc[a[0]];
-        return '<button type="button" class="sq' + (v ? ' on' : '') + '" aria-pressed="' + v + '" data-adia="' + a[0] + '">' + esc(a[1]) + '</button>';
-      }).join('') + '</div>';
-    h += '<p class="sq-desc">' + (on.length ? '<b>Adiabatic:</b> ' + on.map(function (a) { return esc(a[1].toLowerCase()); }).join(', ') +
-      '. No heat flows through them; adiabatic walls have no windows or air leaks. Instant estimates are not trained for this: run a full simulation.' :
-      '<b>All exposed</b> · a stand-alone building. Select the surfaces next to conditioned space (a neighbour, the floor above or below).') + '</p>';
-    return h + '</div>';
+  function adiaTrained(on) {
+    var m = SUR[modelKeyFor(S.type, S.station)], v = (m && m.varied_flags) || [];
+    return on.every(function (a) { return v.indexOf(a[0]) >= 0; });
+  }
+  // Per-surface toggles under the wall, roof and ground-floor questions:
+  // exposed to outdoors, or shared with conditioned space (adiabatic).
+  function adiaToggles(q) {
+    var names = {}; ADIA.forEach(function (a) { names[a[0]] = a[1]; });
+    var on = ADIA.filter(function (a) { return q.adia.indexOf(a[0]) >= 0 && S.sc[a[0]]; });
+    var walls = q.adia.length > 1;
+    var h = '<div class="adia-tg' + (walls ? ' walls' : '') + '" role="group" aria-label="' + esc(q.label) + ': exposed or adiabatic">' + q.adia.map(function (k) {
+      var v = !!S.sc[k];
+      return '<button type="button" role="switch" class="tg' + (v ? ' on' : '') + '" aria-checked="' + v + '" data-adia="' + k + '">' +
+        '<span class="tg-track" aria-hidden="true"><span class="tg-knob"></span></span><span class="tg-txt"><span class="tg-l">' +
+        esc(walls ? names[k] : 'Adiabatic') + '</span>' + (walls ? '<span class="tg-s">' + (v ? 'Adiabatic' : 'Exposed') + '</span>' : '') + '</span></button>';
+    }).join('') + '</div>';
+    var all = on.length === q.adia.length, msg;
+    if (walls) msg = !on.length ? 'Switch on any wall shared with a conditioned neighbour (a party wall).' :
+      (all ? 'All walls are adiabatic: no wall or window heat flow, no air leaks, so wall insulation is not used.' :
+        'Adiabatic walls pass no heat and have no windows or air leaks.');
+    else if (q.adia[0] === 'adiabatic_roof') msg = all ? 'Shared with conditioned space above (e.g. more floors of a larger building): no heat flows through it, so roof insulation is not used.' :
+      'Switch on if conditioned space sits above (e.g. more floors of a larger building).';
+    else msg = all ? 'Over conditioned space (e.g. floors below in a larger building): no heat flows through it, so the slab value is not used.' :
+      'Switch on if conditioned space sits below (e.g. floors below in a larger building).';
+    h += '<p class="tg-note">' + esc(msg) + (on.length && !adiaTrained(on) ? ' <b>The instant estimate for this building type and location is not trained for this yet: run a full simulation.</b>' : '') + '</p>';
+    return h;
   }
 
   // ── Compare: up to three saved options side by side ─────────────────
@@ -2172,12 +2345,12 @@
     var asked = {};
     SECTIONS.forEach(function (sec) {
       rows += group(sec.title, sec.qs.map(function (q) {
-        if (q.kind === 'adiabatic') return line('Adiabatic surfaces', opts.map(function (o) {
-          var on = ADIA.filter(function (a) { return o.sc[a[0]]; }).map(function (a) { return a[1].toLowerCase(); });
-          return on.length ? on.join(', ') : 'none';
-        }));
         asked[q.k] = true;
-        return line(q.label, opts.map(function (o) { return o.sc[q.k] == null ? '–' : presetValue(q.k, o.sc[q.k]); }), q.tech);
+        var adia = !q.adia ? '' : line(q.label + ': adiabatic', opts.map(function (o) {
+          var on = ADIA.filter(function (a) { return q.adia.indexOf(a[0]) >= 0 && o.sc[a[0]]; }).map(function (a) { return a[1].toLowerCase(); });
+          return on.length ? (q.adia.length > 1 ? on.join(', ') : 'yes') : 'no';
+        }));
+        return adia + line(q.label, opts.map(function (o) { return o.sc[q.k] == null ? '–' : presetValue(q.k, o.sc[q.k]); }), q.tech);
       }).join(''));
     });
     var adv = '';
@@ -2209,7 +2382,7 @@
     gs.forEach(function (x, i) {
       var g = x.g, ep = g && g.source === 'energyplus';
       h += '<article class="card cmp-card"><div class="cmp-ch"><input class="cmp-name" id="cmp-name-' + i + '" value="' + esc(x.o.name) + '" maxlength="40" aria-label="Name of this option">' +
-        (g ? '<span class="badge-src ' + (ep ? 'ep' : 'sur') + '">' + (ep ? 'EnergyPlus' : 'Instant estimate') + '</span>' : '') + '</div>' +
+        (g ? '<span class="badge-src ' + (ep ? 'ep' : (g.failed ? 'ind' : 'sur')) + '">' + srcText(g) + '</span>' : '') + '</div>' +
         '<p class="cmp-ctx">' + esc(D.archetypes.types[x.o.type].label) + ' · ' + esc(stationById(x.o.station).label) + '</p>';
       if (!g) h += '<p class="sub">No instant estimate for this option. Open it and run a full simulation.</p>';
       else ['cooling', 'heating'].forEach(function (kind) {
@@ -2400,11 +2573,11 @@
     if (!ref && g && g.source === 'surrogate') { ref = typicalResult(); refName = 'typical'; }
     var m = SUR[modelKeyFor(S.type, S.station)], ho = m && m.holdout, engineOn = S.engine && S.engine.available, ep = g && g.source === 'energyplus';
     var h = '<div class="wrap rp"><div class="rp-head"><h2 class="rp-title">Results</h2>' +
-      (g ? '<span class="badge-src ' + (ep ? 'ep' : 'sur') + '">' + (ep ? 'Full simulation · EnergyPlus' : 'Instant estimate' +
+      (g ? '<span class="badge-src ' + (ep ? 'ep' : (g.failed ? 'ind' : 'sur')) + '">' + (ep ? 'Full simulation · EnergyPlus' : g.failed ? srcText(g) : 'Instant estimate' +
         (ho && ho.worst_governing_p95_pct != null ? ' · within ~' + fmt(Math.ceil(ho.worst_governing_p95_pct), 0) + '%' : '')) + '</span>' : '<span class="badge-src none">No instant estimate</span>') +
       '<span class="ws-sp"></span>' +
-      '<button type="button" class="btn" id="b-run"' + (engineOn && !S.running ? '' : ' disabled') + '>' +
-      (S.running ? esc(S.engineMsg || 'Running EnergyPlus…') : (ep ? 'Re-run full simulation' : 'Run full simulation · ~4 sec')) + '</button>' +
+      '<button type="button" class="btn' + (g && g.failed && !ep ? ' primary' : '') + '" id="b-run"' + (engineOn && !S.running ? '' : ' disabled') + '>' +
+      (S.running ? esc(S.engineMsg || 'Running EnergyPlus…') : (ep ? 'Re-run full simulation' : g && g.failed ? 'Confirm with EnergyPlus · ~4 sec' : 'Run full simulation · ~4 sec')) + '</button>' +
       (g ? peaksPinned(g, ref, refName) : '') + '</div>';
     if (!engineOn) h += '<p class="sub">' + esc((S.engine && S.engine.reason) || '') + '</p>';
     if (S.runError) h += '<div class="note bad">' + esc(S.runError) + '</div>';
@@ -2534,7 +2707,7 @@
       'h1{font-size:26px}h2{font-size:18px;margin-top:24px}.big{font-size:28px;font-weight:800}</style></head><body>' +
       '<h1>Peak heating and cooling: ' + esc(D.archetypes.types[S.type].label) + '</h1><p>' + esc(st.label) + ' (climate zone ' + esc(st.climate_zone_stat) + ') · ' +
       area(S.sc.gfa_m2) + ' on ' + fmt(S.sc.n_floors, 0) + ' floors · ' + new Date().toISOString().slice(0, 10) + '</p>' +
-      '<p><b>Source:</b> ' + (g.source === 'energyplus' ? 'Full simulation (EnergyPlus ' + esc((S.ep.run.engine || {}).version || '') + ')' : 'Instant estimate (model trained on EnergyPlus runs)') +
+      '<p><b>Source:</b> ' + (g.source === 'energyplus' ? 'Full simulation (EnergyPlus ' + esc((S.ep.run.engine || {}).version || '') + ')' : (g.failed ? 'Indicative estimate (model trained on EnergyPlus runs; tested error ' + fmt(g.failed.worst, 1) + '% at the 95th percentile, above the ' + fmt(g.failed.limit, 0) + '% limit)' : 'Instant estimate (model trained on EnergyPlus runs)')) +
       '. Design condition: cooling ' + S.coolPct + '%, heating ' + S.heatPct + '%. Validation-stage tool.</p>' +
       '<h2>Cooling</h2><p class="big">' + fmt(capC(g.clg), isIP() ? 1 : 0) + ' ' + uC() + '</p><p>Busiest moment: ' + esc(busyPhrase(g.cKey, g.time)) + '.</p>' + shares('cooling') +
       '<h2>Heating</h2><p class="big">' + fmt(capH(g.htg), 0) + ' ' + uH() + '</p><p>Busiest moment: ' + esc(busyPhrase(g.hKey, g.hTime)) + '.</p>' + shares('heating') +
@@ -2765,6 +2938,7 @@
     else if (t.getAttribute('data-cmp-del')) { S.compare.splice(+t.getAttribute('data-cmp-del'), 1); render(); }
     else if (t.id === 'b-cmp-clear') { S.compare = []; render(); }
     else if (t.id === 'b-cmp-all') { S.cmpAll = !S.cmpAll; render(); }
+    else if (t.getAttribute('data-proj') === 'save') { download(projectName(), projectText(), 'application/json'); projectMsg('Project saved to your downloads. To continue later, choose Project, then Open a project file.', false); }
     else if (t.id === 'b-report') { var rh = reportHtml(); if (rh) download('peak-load-report-' + S.type + '-' + S.station + '.html', rh, 'text/html'); }
     else if (t.id === 'b-dl-idf' && S.ep) download('peak-load-' + S.type + '-' + S.station + '.idf', S.ep.run.idf || '', 'text/plain');
     else if (t.id === 'b-dl-json' && S.ep) {
@@ -2783,7 +2957,13 @@
     : {available: false, reason: 'EnergyPlus runs in the browser and needs a current Chrome, Edge, Firefox or Safari.'};
   // Views are rebuilt on every route, so listen on the document.
   document.addEventListener('input', function (e) { onInput(e); onOptInput(e); });
-  document.addEventListener('change', function (e) { onChange(e); onOptInput(e); });
+  document.addEventListener('change', function (e) {
+    if (e.target.getAttribute && e.target.getAttribute('data-proj') === 'open') {
+      var pd = e.target.closest('.proj-menu'); if (pd) pd.open = false;
+      openProject(e.target.files && e.target.files[0]); e.target.value = ''; return;
+    }
+    onChange(e); onOptInput(e);
+  });
   document.addEventListener('toggle', function (e) {
     var g = e.target.getAttribute && e.target.getAttribute('data-g');
     if (g) S.open[g] = e.target.open;
@@ -2794,6 +2974,10 @@
     if (e.target.id === 'tech-view') S.techView = e.target.open;
   }, true);
   document.addEventListener('click', function (e) {
+    var pm = e.target.closest && e.target.closest('.proj-menu');
+    [].forEach.call(document.querySelectorAll('.proj-menu[open]'), function (d) {
+      if (d !== pm || e.target.closest('button.proj-item')) d.open = false;
+    });
     var a = e.target.closest && e.target.closest('a[data-scroll]');
     if (a) { try { sessionStorage.setItem('scrollTo', a.getAttribute('data-scroll')); } catch (x) { /* no storage */ }
       if (location.hash === a.getAttribute('href')) { e.preventDefault(); route(); } }

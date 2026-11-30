@@ -43,6 +43,13 @@ def _build(**over):
 
 
 class GeometryTests(unittest.TestCase):
+    def test_negligible_overhang_left_out(self):
+        # A projection factor of 1.75e-7 (a sampled case) made a zero-area
+        # overhang that EnergyPlus rejected; it must be left out.
+        for pf, n in ((1.75e-7, 0), (0.0, 0), (0.3, 1)):
+            _, text, _ = _build(overhang_pf=pf)
+            self.assertEqual(text.count('Shading:Overhang:Projection,') > 0, n > 0, pf)
+
     def test_floor_area_and_scale(self):
         for n in (1, 2, 3, 7):
             sc, _, model = _build(n_floors=n)
@@ -175,6 +182,23 @@ class GeometryTests(unittest.TestCase):
         self.assertEqual(model['totals']['roof_m2'], 0.0)
         self.assertNotIn('GroundFCfactorMethod', text)
         self.assertNotRegex(text, r'Roof,\s*!- Surface Type')
+
+    def test_features_see_the_modelled_exposed_wall(self):
+        # The surrogate's wall-area feature must equal the exterior wall the
+        # IDF builder actually exposes, whatever is adiabatic and however the
+        # building is rotated.
+        from lib import features
+        for over in ({}, {'adiabatic_wall_n': True}, {'adiabatic_wall_e': True, 'adiabatic_wall_s': True, 'north_axis_deg': 30},
+                     {'adiabatic_wall_w': True, 'north_axis_deg': 100, 'aspect_ratio': 2.5},
+                     {'adiabatic_wall_n': True, 'adiabatic_wall_e': True, 'adiabatic_wall_s': True, 'adiabatic_wall_w': True}):
+            sc, _, model = _build(**over)
+            f = dict(zip(features.FEATURES, features.features(sc)))
+            self.assertAlmostEqual(f['ext_wall_m2_per_m2'] * sc['gfa_m2'], model['totals']['ext_wall_m2'],
+                                   delta=1e-6 * max(1.0, model['totals']['ext_wall_m2']), msg=str(over))
+            # Infiltration feature (ACH x height = m3/h per m2) against what the
+            # builder modelled, including none when every wall is adiabatic.
+            q = sum(z['infiltration_m3s'] * z['scale'] for z in model['zones']) * 3600 / sc['gfa_m2']
+            self.assertAlmostEqual(f['infiltration_m3h_per_m2'], q, delta=1e-6 * max(1.0, q), msg=str(over))
 
     def test_all_design_days_present(self):
         _, text, model = _build()

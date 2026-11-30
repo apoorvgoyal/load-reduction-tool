@@ -39,6 +39,7 @@ import run_scenario  # noqa: E402
 from lib import runs, scenario, surrogate  # noqa: E402
 
 TEST_RUNS = os.path.join(HERE, 'runs', 'test')
+TEST_RUNS_EXT = os.path.join(TEST_RUNS, 'ext')     # extended design space (adiabatic surfaces, large plates)
 REPORT_DIR = os.path.join(HERE, 'validation')
 SURROGATE_JS = os.path.join(os.path.dirname(HERE), 'web', 'data', 'loads-surrogate.js')
 TEST_SEED = 9001          # training uses seed 1; never reuse the training seed here
@@ -52,9 +53,9 @@ def test_cases(btype, station, n, seed):
     return cases
 
 
-def ensure_runs(btype, station, cases, workers, exe, version):
-    os.makedirs(TEST_RUNS, exist_ok=True)
-    path = runs.result_file(TEST_RUNS, btype, station)
+def ensure_runs(btype, station, cases, workers, exe, version, test_dir=TEST_RUNS):
+    os.makedirs(test_dir, exist_ok=True)
+    path = runs.result_file(test_dir, btype, station)
     done = {r['id'] for r in runs.load([path])} if os.path.exists(path) else set()
     todo = [(i, u, exe, version) for i, u in cases if i not in done]
     print('%s/%s: %d test cases, %d to run in EnergyPlus' % (btype, station, len(cases), len(todo)), flush=True)
@@ -157,10 +158,15 @@ def governing_errors(model, recs):
     A wrong prediction that flips which cooling day governs is caught here,
     because the model's own maximum is compared with EnergyPlus's maximum.
     Negligible peaks are judged against NEGLIGIBLE_FRACTION of the design load."""
+    return governing_from_predictions([surrogate.predict(model, r['scenario'])[0] for r in recs], recs)
+
+
+def governing_from_predictions(preds, recs):
+    """governing_errors for given per-record prediction dicts (also used by
+    fit_surrogate.py to compare model forms on out-of-fold predictions)."""
     out = {label: [] for label in GOVERNING}
     floored = {label: 0 for label in GOVERNING}
-    for r in recs:
-        pred, _ = surrogate.predict(model, r['scenario'])
+    for pred, r in zip(preds, recs):
         ref = NEGLIGIBLE_FRACTION * _design_load(r['targets'])
         for label, days in GOVERNING.items():
             keys = [d + '|total_w_m2' for d in days]
@@ -252,6 +258,8 @@ def main(argv):
     ap.add_argument('--types', default='all')
     ap.add_argument('--stations', default='all')
     ap.add_argument('--n', type=int, default=50, help='test cases per model (plus the type default)')
+    ap.add_argument('--extended-n', type=int, default=0,
+                    help='extra test cases per model from the extended design space (runs/test/ext/); existing ones are always scored')
     ap.add_argument('--seed', type=int, default=TEST_SEED)
     ap.add_argument('--threshold', type=float, default=5.0)
     ap.add_argument('--workers', type=int, default=max(1, (os.cpu_count() or 2) - 1))
@@ -295,6 +303,14 @@ def main(argv):
                 path, _ = ensure_runs(t, station, cases, a.workers, exe, version)
             wanted = {i for i, _ in cases}
             recs = [r for r in (runs.load([path]) if os.path.exists(path) else []) if r['id'] in wanted]
+            # Extended-design-space test cases (same seed, own folder and ids).
+            ext_path = runs.result_file(TEST_RUNS_EXT, t, station)
+            if a.extended_n and not a.skip_run and t != 'unified':
+                ext_cases = batch.make_samples(t, station, a.extended_n, a.seed, extended=True)
+                ext_path, _ = ensure_runs(t, station, ext_cases, a.workers, exe, version, TEST_RUNS_EXT)
+            ext_recs = runs.load([ext_path]) if os.path.exists(ext_path) else []
+            base_recs = list(recs)
+            recs = recs + ext_recs
             if not recs:
                 per_type[t] = {'error': 'no test runs', 'passed': False}
                 continue
@@ -304,6 +320,16 @@ def main(argv):
                 per_type[t] = {'error': str(e), 'passed': False}
                 continue
             r['default_case'] = default_case_row(model, recs)
+            # Split check: ordinary inputs are judged on the base test runs, and
+            # inputs from the extended design space (adiabatic surfaces, larger
+            # floor plates) on the extended test runs, each on its own.
+            r['domains'] = {}
+            for dom, dr in (('base', base_recs), ('extended', ext_recs)):
+                if dr:
+                    ds = score(model, dr, a.threshold)
+                    r['domains'][dom] = {'n': ds['n_cases'], 'worst_governing_p95_pct': ds['worst_governing_p95_pct'], 'passed': ds['passed']}
+            if t != 'unified' and r['domains']:
+                r['passed'] = all(d['passed'] for d in r['domains'].values())
             per_type[t] = r
             all_recs += recs
         scored = {t: r for t, r in per_type.items() if 'error' not in r}
@@ -325,7 +351,7 @@ def main(argv):
             'per_output': score(model, all_recs, a.threshold)['per_output'],
             'per_type': per_type,
         }
-        r['eplus_versions'] = sorted(set(x.get('eplus') or '' for x in all_recs))
+        r['eplus_versions'] = surrogate.eplus_versions(all_recs)
         results['models'][key] = r
         print('%s: %d test runs, worst P95 on reported peaks %.1f%% (%s) -> %s   [any single design day: %.1f%%]' % (
             key, r['n_cases'], r['worst_governing_p95_pct'], r['worst_governing_output'],
@@ -341,6 +367,9 @@ def main(argv):
                 'total_p95_pct': {k: v['p95_abs_pct'] for k, v in r['per_output'].items() if k.endswith('|total_w_m2')},
                 'per_type': {t: {'worst_governing_p95_pct': x.get('worst_governing_p95_pct'), 'passed': x.get('passed', False)}
                              for t, x in per_type.items()} if len(test_types) > 1 else None,
+                # Ordinary inputs ('base') and extended-design-space inputs, each
+                # with its own result; the page uses the one that matches.
+                'domains': r.get('domains') if len(test_types) == 1 else None,
             }
     if not a.no_write:
         write_report(results, os.path.join(REPORT_DIR, 'report.md'), os.path.join(REPORT_DIR, 'report.json'))
