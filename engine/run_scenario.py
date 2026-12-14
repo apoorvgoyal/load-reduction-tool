@@ -29,7 +29,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-from lib import idf, results, scenario, weather  # noqa: E402
+from lib import idf, mixed, results, scenario, weather  # noqa: E402
 
 DEFAULT_TIMEOUT_S = int(os.environ.get('LOADS_EPLUS_TIMEOUT', '300'))
 ANNUAL_TIMEOUT_S = int(os.environ.get('LOADS_ANNUAL_TIMEOUT', '1800'))
@@ -96,8 +96,9 @@ def prepare(user, version=None, annual=False):
             'annual': annual, 'version': version or '25.2'}
 
 
-def assemble(prep, sql, msgs, run_seconds, include_idf=False, weather_file=None, engine_where=None):
-    """The result JSON from a finished run's eplusout.sql and error summary."""
+def assemble(prep, sql, msgs, run_seconds, include_idf=False, weather_file=None, engine_where=None, floor_steps=False):
+    """The result JSON from a finished run's eplusout.sql and error summary.
+    floor_steps keeps every timestep of each modelled floor (mixed-use runs)."""
     st, ddy, stat, sc, prov, model = (prep[k] for k in ('st', 'ddy', 'stat', 'sc', 'prov', 'model'))
     engine = {'name': 'EnergyPlus', 'version': prep['version'], 'run_seconds': round(run_seconds, 2)}
     if engine_where:
@@ -108,7 +109,7 @@ def assemble(prep, sql, msgs, run_seconds, include_idf=False, weather_file=None,
                'scenario': sc, 'provenance': prov,
                'annual': results.parse_annual(sql, model), 'messages': msgs}
     else:
-        parsed = results.parse_sql(sql, model)
+        parsed = results.parse_sql(sql, model, floor_steps)
         engine['version'] = parsed['eplus_version'] or prep['version']
         out = {
             'ok': True,
@@ -130,7 +131,7 @@ def assemble(prep, sql, msgs, run_seconds, include_idf=False, weather_file=None,
     return out
 
 
-def run(user, include_idf=False, keep_dir=None, exe=None, version=None, annual=False):
+def run(user, include_idf=False, keep_dir=None, exe=None, version=None, annual=False, floor_steps=False):
     """Design-day sizing run, or with annual=True a full-year run on the
     station's weather file returning monthly energy."""
     t0 = time.time()
@@ -156,10 +157,63 @@ def run(user, include_idf=False, keep_dir=None, exe=None, version=None, annual=F
             return {'ok': False, 'error': 'EnergyPlus run failed', 'code': 'eplus_failed',
                     'messages': msgs, 'stdout_tail': proc.stdout[-2000:], 'stderr_tail': proc.stderr[-2000:]}
         return assemble(prep, sql, msgs, time.time() - t0, include_idf,
-                        weather_file=os.path.basename(epw) if epw else None)
+                        weather_file=os.path.basename(epw) if epw else None, floor_steps=floor_steps)
     finally:
         if not keep_dir:
             shutil.rmtree(work, ignore_errors=True)
+
+
+def prepare_mixed(user):
+    """A mixed-use request (lib/mixed.py) split into one request per program,
+    each the shared shell with that program's inputs."""
+    stack = mixed.check_stack(user)
+    st, ddy, stat, shell_sc, shell_prov = build_model(mixed.shell_user(user, stack))
+    return {'stack': stack, 'shell': shell_sc, 'shell_prov': shell_prov,
+            'users': mixed.program_users(shell_sc, stack)}
+
+
+def assemble_mixed(mprep, outs, run_seconds):
+    """The building's result from the program runs (each assembled with
+    floor_steps=True), in stack order."""
+    comb = mixed.combine(mprep['stack'], outs)
+    msgs = {'warnings': sum(o['messages']['warnings'] for o in outs),
+            'severe': sum(o['messages']['severe'] for o in outs),
+            'fatal': [m for o in outs for m in o['messages']['fatal']],
+            'severe_messages': [m for o in outs for m in o['messages'].get('severe_messages', [])][:20]}
+    eng = dict(outs[0]['engine'])
+    eng['run_seconds'] = round(run_seconds, 2)
+    eng['runs'] = len(outs)
+    return {
+        'ok': True, 'mode': 'mixed', 'engine': eng, 'station': outs[0]['station'],
+        'scenario': mprep['shell'], 'provenance': mprep['shell_prov'], 'model': outs[0]['model'],
+        'stack': [{'name': p['name'], 'type': p['type'], 'floors': [p['first'], p['last']],
+                   'scenario': o['scenario'], 'provenance': o['provenance']} for p, o in zip(mprep['stack'], outs)],
+        'design_days': comb['design_days'],
+        'components': comb['components'],
+        'component_groups': results.component_groups(comb['components']),
+        'messages': msgs,
+    }
+
+
+def run_mixed(user, exe=None, version=None):
+    """Mixed-use design-day run: one EnergyPlus run per program, combined floor by floor."""
+    t0 = time.time()
+    if exe is None:
+        exe, version = find_energyplus()
+    if not exe:
+        return {'ok': False, 'error': 'EnergyPlus not found. Install EnergyPlus and set ENERGYPLUS_EXE.',
+                'code': 'no_engine'}
+    try:
+        mprep = prepare_mixed(user)
+    except (mixed.MixedError, scenario.ScenarioError) as e:
+        return {'ok': False, 'error': str(e), 'code': 'bad_input'}
+    outs = []
+    for u in mprep['users']:
+        o = run(u, exe=exe, version=version, floor_steps=True)
+        if not o.get('ok'):
+            return o
+        outs.append(o)
+    return assemble_mixed(mprep, outs, time.time() - t0)
 
 
 def main(argv):
@@ -179,8 +233,11 @@ def main(argv):
             text, _ = idf.build(sc, ddy, stat, annual=annual)
             sys.stdout.write(text)
             return 0
-        out = run(user, include_idf=include_idf, keep_dir=keep, annual=annual)
-    except scenario.ScenarioError as e:
+        if isinstance(user, dict) and 'stack' in user:
+            out = run_mixed(user)
+        else:
+            out = run(user, include_idf=include_idf, keep_dir=keep, annual=annual)
+    except (scenario.ScenarioError, mixed.MixedError) as e:
         out = {'ok': False, 'error': str(e), 'code': 'bad_input'}
     except subprocess.TimeoutExpired:
         out = {'ok': False, 'error': 'EnergyPlus timed out', 'code': 'timeout'}
