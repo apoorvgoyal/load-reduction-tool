@@ -46,15 +46,15 @@ def _time_label(hour, minute):
     return '%02d:%02d' % (total // 60, total % 60)
 
 
-def parse_sql(sql_path, model):
+def parse_sql(sql_path, model, floor_steps=False):
     con = sqlite3.connect(sql_path)
     try:
-        return _parse(con, model)
+        return _parse(con, model, floor_steps)
     finally:
         con.close()
 
 
-def _parse(con, model):
+def _parse(con, model, floor_steps=False):
     scale = {z['name'].upper(): z['scale'] for z in model['zones']}
     floor_of = {z['name'].upper(): z.get('floor', '') for z in model['zones']}
     env_key = model['design_day_env_names']   # upper-case env name -> key
@@ -159,6 +159,15 @@ def _parse(con, model):
             foa, fhr = fsum(V_OA_HTG if is_htg else V_OA_CLG), fsum(V_HR_HTG if is_htg else V_HR_CLG)
             floors[fk] = {'hourly_w': fh, 'oa_w': sum(foa[t] for t in hours) / len(hours),
                           'hr_w': sum(fhr[t] for t in hours) / len(hours)}
+            if floor_steps:
+                # Every timestep, so floors of different runs can be added and
+                # the sum averaged the same way as the block peak (lib/mixed.py).
+                fs = {'total_w': ftot, 'sensible_w': fsum(V_HTG_SEN if is_htg else V_CLG_SEN),
+                      'zone_sensible_w': fsum(V_ZN_HTG if is_htg else V_ZN_CLG), 'outdoor_air_w': foa,
+                      'heat_recovery_w': fhr, 'supply_air_m3s': fsum(V_SA_FLOW), 'outdoor_air_m3s': fsum(V_OA_FLOW)}
+                if not is_htg:
+                    fs['latent_w'] = fsum(V_CLG_LAT)
+                floors[fk]['steps'] = {nm: [round(v[t], 4) for t in steps] for nm, v in fs.items()}
         design_days[env] = {
             'key': env,
             'floors': floors,
@@ -168,6 +177,9 @@ def _parse(con, model):
             'profile': profile,
             'hourly_means_w': hourly_means,
         }
+        if floor_steps:
+            design_days[env]['step_times'] = [times[t][1] for t in steps]
+            design_days[env]['timesteps_per_hour'] = n
 
     return {
         'eplus_version': _eplus_version(con),

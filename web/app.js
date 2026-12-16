@@ -1103,12 +1103,16 @@
   }
 
   // Program inputs (set by the client's use, not the design) start switched
-  // off; outdoor air can't go below the code rate (the type's default) unless
-  // the user lowers that limit.
+  // off; outdoor air can't go below the code rate (the type's default), and
+  // window area below OPT_WWR_MIN, unless the user lowers that limit.
   var PROGRAM_LEVERS = ['epd_w_m2', 'm2_per_person'];
+  // Design choice, not a code value: options keep at least a quarter of the
+  // wall glazed (daylight and views). Editable in the optimizer's lever table.
+  var OPT_WWR_MIN = 0.25;
   function codeFloor(key) {
     if (key === 'oa_multiplier') return 1;
     if (key === 'oa_ach') return S.defaults.oa_ach;
+    if (key === 'wwr') return OPT_WWR_MIN;
     return null;
   }
 
@@ -1188,7 +1192,7 @@
         '<td><input class="opt-num" type="number" min="0" step="any" data-opt-cost="' + l.key + '" value="' + esc(leverCostDisp(l.key, (o.levers[l.key] || {}).cost)) + '" aria-label="Cost per unit for ' + esc(SWEEP_LABELS[l.key]) + '"></td></tr>';
     });
     eng += '</tbody></table></div><p class="sub">Equipment power and occupant density start switched off (they follow ' +
-      'the client\'s use, not the design). Outdoor air starts at the code rate as its lowest value. Values are in the selected units (WWR and heat recovery as fractions). ' +
+      'the client\'s use, not the design). Outdoor air starts at the code rate as its lowest value, and window-to-wall ratio at ' + fmt(OPT_WWR_MIN * 100, 0) + '% (a design choice for daylight and views, not a code value; lower it here if the project allows). Values are in the selected units (WWR and heat recovery as fractions). ' +
       'Cost is your $ for the whole building per unit change of that input; used only for the lowest-cost plan. "Smallest overall change" counts each move as the share ' +
       'it uses of that input\'s room, from its current value to the end of its range.</p>';
     var res = o.result, key = scenarioHash(S.sc) + '|' + S.coolPct + '|' + S.heatPct;

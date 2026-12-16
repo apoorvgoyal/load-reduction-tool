@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Peak Load Tool · first load</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700;800&amp;display=swap">
+<style>
+body{margin:0;background:#F5F7F9;font-family:Figtree,system-ui,sans-serif;color:#15202B}
+a{color:#15202B}a:hover{color:#1D5FB4}
+button{font-family:inherit}
+</style>
+</helmet>
+<div style="max-width: 1440px; margin: 0 auto; display: flex; flex-direction: column; min-height: 100vh;">
+
+<header style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px 20px; padding: 10px 20px; background: #FFFFFF; border-bottom: 1px solid #DCE3EA;">
+  <span style="display: inline-flex; align-items: center; gap: 10px; font-weight: 800; font-size: 19px;">
+    <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><rect x="1" y="1" width="30" height="30" rx="6" fill="#15202B"></rect><path d="M9 22V12l7-4 7 4v10" fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round"></path><path d="M13 22v-5h6v5" fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round"></path></svg>
+    Peak Load Tool</span>
+  <a href="#" style="font-weight: 600; font-size: 15px; text-decoration: none;">How it works</a>
+  <a href="#" style="font-weight: 600; font-size: 15px; text-decoration: none;">Help</a>
+  <span style="flex: 1 1 auto;"></span>
+  <button type="button" style="border: 2px solid #15202B; background: #FFFFFF; border-radius: 4px; padding: 0 14px; min-height: 44px; font-weight: 600; font-size: 15px;">Open a project file</button>
+</header>
+
+<section aria-label="Project setup" style="background: #FFFFFF; border-bottom: 1px solid #DCE3EA; padding: 14px 20px 16px; display: flex; flex-direction: column; gap: 10px;">
+  <div style="display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap;">
+    <h1 style="margin: 0; font-size: 20px; font-weight: 800;">Start with four entries</h1>
+    <span style="font-size: 14px; color: #5A6875;">Asked each time the tool opens. Everything below fills in from them.</span>
+  </div>
+  <div style="display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px 16px;">
+    <label style="flex: 2 1 220px; font-size: 13px; font-weight: 600; color: #5A6875;">Location *<span style="display: flex; align-items: center; justify-content: space-between; margin-top: 4px; border: 2px solid #1D5FB4; border-radius: 4px; padding: 0 12px; min-height: 44px; font-size: 16px; font-weight: 500; color: #15202B;">Chicago, IL (O'Hare)<span aria-hidden="true">▾</span></span></label>
+    <label style="flex: 1 1 150px; font-size: 13px; font-weight: 600; color: #5A6875;">Floor area *<span style="display: flex; align-items: center; justify-content: space-between; margin-top: 4px; border: 1px solid #97A3AF; border-radius: 4px; padding: 0 12px; min-height: 44px; font-size: 16px; font-weight: 500; color: #8A96A3;">e.g. 100,000<span style="font-size: 14px; color: #5A6875;">ft²</span></span></label>
+    <label style="flex: 0 1 100px; font-size: 13px; font-weight: 600; color: #5A6875;">Floors *<span style="display: flex; align-items: center; margin-top: 4px; border: 1px solid #97A3AF; border-radius: 4px; padding: 0 12px; min-height: 44px; font-size: 16px; font-weight: 500; color: #8A96A3;">e.g. 4</span></label>
+    <div style="flex: 2 1 220px; position: relative; display: flex; flex-direction: column;">
+      <label style="font-size: 13px; font-weight: 600; color: #5A6875;">Building type *<span style="display: flex; align-items: center; justify-content: space-between; margin-top: 4px; border: 2px solid #15202B; border-radius: 4px; padding: 0 12px; min-height: 44px; font-size: 16px; font-weight: 500; color: #8A96A3;">Choose a type<span aria-hidden="true" style="color: #15202B;">▴</span></span></label>
+      <ul role="listbox" aria-label="Building type" style="position: absolute; top: 72px; left: 0; right: 0; z-index: 5; list-style: none; margin: 0; padding: 6px; background: #FFFFFF; border: 1px solid #DCE3EA; border-radius: 6px; box-shadow: 0 8px 24px rgba(21,32,43,.14); display: flex; flex-direction: column; font-size: 15px;">
+        <li role="option" style="padding: 9px 10px; border-radius: 4px;">Office</li>
+        <li role="option" style="padding: 9px 10px; border-radius: 4px;">K-12 School</li>
+        <li role="option" style="padding: 9px 10px; border-radius: 4px;">Retail</li>
+        <li role="option" style="padding: 9px 10px; border-radius: 4px;">Hospitality / hotel (guestroom floors)</li>
+        <li role="option" style="padding: 9px 10px; border-radius: 4px;">Higher education (teaching)</li>
+        <li role="option" style="padding: 9px 10px; border-radius: 4px;">Laboratory (research)</li>
+        <li role="option" style="padding: 9px 10px; border-radius: 4px;">Healthcare (patient rooms)</li>
+        <li role="option" style="padding: 9px 10px; border-radius: 4px;">Sports (gymnasium / play area)</li>
+        <li role="option" style="padding: 9px 10px; border-radius: 4px;">Stadium / arena</li>
+        <li role="option" style="padding: 9px 10px; border-radius: 4px; border-top: 1px solid #DCE3EA; margin-top: 4px; font-weight: 700;">Mixed use: split between several types…</li>
+      </ul>
+    </div>
+    <span style="flex: 0 0 auto; display: inline-flex; align-items: center; margin-top: 21px; min-height: 44px; color: #5A6875; font-weight: 600; font-size: 14px;">1 of 4 done</span>
+  </div>
+</section>
+
+<div aria-hidden="true" style="display: flex; flex-wrap: wrap; align-items: flex-start; flex: 1 1 auto; opacity: .45;">
+  <section style="flex: 1 1 380px; max-width: 500px; min-width: 0; box-sizing: border-box; padding: 20px; background: #FFFFFF; border-right: 1px solid #DCE3EA; display: flex; flex-direction: column; gap: 12px; align-self: stretch;">
+    <span style="font-size: 24px; font-weight: 800;">Describe your building</span>
+    <span style="border: 1px solid #DCE3EA; border-radius: 6px; padding: 16px; font-weight: 700;">1 · Size &amp; shape</span>
+    <span style="border: 1px solid #DCE3EA; border-radius: 6px; padding: 16px; font-weight: 700;">2 · Walls, roof, floor &amp; windows</span>
+    <span style="border: 1px solid #DCE3EA; border-radius: 6px; padding: 16px; font-weight: 700;">3 · People, lights &amp; hours</span>
+    <span style="border: 1px solid #DCE3EA; border-radius: 6px; padding: 16px; font-weight: 700;">4 · Air &amp; systems</span>
+  </section>
+  <section style="flex: 999 1 560px; min-width: 0; box-sizing: border-box; padding: 20px 24px; display: flex; flex-direction: column; gap: 14px;">
+    <span style="font-size: 24px; font-weight: 800;">Results</span>
+    <div style="border: 2px dashed #97A3AF; border-radius: 6px; padding: 48px 24px; text-align: center; font-size: 16px; font-weight: 600;">Peaks appear here once the four entries above are filled in.</div>
+  </section>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>
