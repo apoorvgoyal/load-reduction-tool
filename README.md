@@ -37,7 +37,8 @@ Every surrogate is tested against fresh EnergyPlus runs it never saw (see "Autom
 
 ## What the page shows
 
-**Layout.** Two screens (hash routing): **Start** (`#start`: what the tool does, building type tiles generated from `engine/archetypes.json`, location) and the **Workspace** (`#workspace`): inputs on the left as a six-section accordion of plain-language questions (presets in `web/data/presets.js`: "Typical" is the archetype default; other presets stay `TODO(MEP lead)` until a sourced value is added), results on the right, updating as you type. Suggestions on the right have an **Apply** button that sets the input on the left and highlights it. Below 900 px the two panes become tabs. The sections below describe the result content, which is the same as before the redesign.
+**Layout.** One page (`#workspace`). A **project setup bar** across the top asks for four entries each time the tool opens: location, floor area, floors and building type (one of the types, or **Mixed use**). The workspace stays dimmed until all four are set; opening a project file (Project menu) fills them. Below it: inputs on the left as an accordion of plain-language questions (presets in `web/data/presets.js`: "Typical" is the archetype default; other presets stay `TODO(MEP lead)` until a sourced value is added), results on the right, updating as you type. An **Advanced settings** switch at the bottom of the left pane shows the extra inputs (design condition, sizing factors, supply air, zone geometry, system allowances) and the "For engineers" card in the results. Suggestions on the right have an **Apply** button that sets the input on the left and highlights it. Below 900 px the two panes become tabs.
+- **Mixed use** (Building type → Mixed use): a collapsible **Program split** panel under the setup bar gives each use a share of the floor area (sliders kept at 100%). Each use is the whole building as that use (the shared shell with its own people, lighting, equipment, outdoor air, set points and hours); the results are those weighted by share (`web/core.js` `blendResults`, mirrored in `engine/lib/mixed.py` `blend`). Instant estimates are weighted per design day and the larger cooling day governs; a full simulation runs EnergyPlus once per use and adds the runs timestep by timestep, so uses that peak at different hours give a lower, coincident peak. Tabs above the inputs choose which use the people, fresh-air and schedule questions edit; size, envelope and airtightness belong to the whole building. Results show each use's share of the peak and the peak breakdown for the whole building or one use. It treats each use as spread over every floor; the engine's `stack` request (below) places uses on floors. For now Top measures, the goal finder, plant cost, yearly energy, baseline, compare and the report work for one use only.
 
 - **Units (IP / SI)**, top right. Inputs are stored in SI (the engine's units) and shown and typed in the selected system; results switch between tons/MBH and kW, cfm and L/s, °F and °C, kBtu/ft² and kWh/m². Plant rates are stored per ton and per MBH and shown per kW in SI. Retyping a shown default restores the exact SI default, so rounding never marks an input as changed.
 - **Summary tab**
@@ -98,6 +99,17 @@ python3 engine/web_files.py build-site _site     # web/ + engine files + the 27 
 ```
 
 `.github/workflows/pages.yml` does this and deploys it: in the repository, **Settings → Pages → Source: GitHub Actions**, then **Actions → Deploy to GitHub Pages → Run workflow** (after that it redeploys on every push to `main` that changes `web/` or `engine/`). Don't use "Deploy from a branch": it publishes the repository as-is, without the engine files and weather the in-browser runs need, and they fail with *Could not fetch engine/manifest.json (404)*. The site appears at `https://<owner>.github.io/<repo>/`. Pages from a private repository needs a paid GitHub plan, and the published site is public unless the repository belongs to a GitHub Enterprise Cloud organisation that restricts Pages access to its members.
+
+### Mixed-use requests (engine)
+
+`engine/run_scenario.py` (and `POST /api/run` on both servers) also take a mixed-use building:
+
+```json
+{"station": "chicago", "gfa_m2": 16000, "n_floors": 8,
+ "mix": [{"type": "retail", "share": 0.125}, {"type": "office", "share": 0.5}, {"type": "hotel", "share": 0.375}]}
+```
+
+`mix` (shares adding up to 1) runs each use once as the whole building and blends the runs timestep by timestep, as the page does. `stack` (`[{"type": "retail", "floors": 1}, …]`, ground floor first) places uses on floors instead and adds the floors each one occupies (`engine/lib/mixed.py`); a one-use stack reproduces the ordinary run. Either may give a use its own program inputs with `"inputs": {...}`.
 
 ## Training the surrogate (option B)
 
