@@ -1108,6 +1108,20 @@
     return rows;
   }
 
+  // Ranges for Top measures and the exact sweeps: window area keeps the
+  // goal finder's minimum (OPT_WWR_MIN, or the lower limit set in its lever
+  // table). The goal finder itself reads sweepRanges, so it can still go lower.
+  function wwrFloorNow() {
+    var cfg = (S.opt && S.opt.levers && S.opt.levers.wwr) || {};
+    return cfg.lo !== undefined && cfg.lo !== '' && !isNaN(+cfg.lo) ? +cfg.lo : OPT_WWR_MIN;
+  }
+  function measureRanges(sc0, def) {
+    return sweepRanges(sc0, def).map(function (r) {
+      if (r.key !== 'wwr') return r;
+      return {key: r.key, lo: Math.max(r.lo, wwrFloorNow()), hi: r.hi};
+    }).filter(function (r) { return r.hi > r.lo; });
+  }
+
   function sweepScenario(sc0, def, key, v) {
     var sc = JSON.parse(JSON.stringify(sc0));
     if (key === 'oa_multiplier') { sc.oa_per_person_ls = def.oa_per_person_ls * v; sc.oa_per_area_ls_m2 = def.oa_per_area_ls_m2 * v; }
@@ -1134,7 +1148,7 @@
     var unit = heating ? uH() : uC(), dp = heating || !isIP() ? 0 : 1;
     var conv = heating ? sc0.gfa_m2 / 1000 * (isIP() ? C.MBH_PER_KW : 1) * sc0.heating_sizing_factor
       : sc0.gfa_m2 / 1000 / (isIP() ? C.KW_PER_TON : 1) * sc0.cooling_sizing_factor;
-    var rows = sweepRanges(sc0, def), notes = '', source, basePeak = null;
+    var rows = measureRanges(sc0, def), notes = '', source, basePeak = null;
     if (ep) {
       var b0 = govFromTotals(ep.base, heating);
       basePeak = b0 / sc0.gfa_m2 * conv;
@@ -1174,7 +1188,7 @@
       if (mk && SUR_INDEX[mk]) { loadModel(mk); return head + '<p class="sub">Loading the trained model…</p>' + close; }
       rows = [];
     }
-    var nRuns = 1 + 2 * sweepRanges(sc0, def).length;
+    var nRuns = 1 + 2 * measureRanges(sc0, def).length;
     var sweepBtn = '<div class="actions"><button class="btn" type="button" id="b-epsens"' + (engineOn && !S.epSensRunning ? '' : ' disabled') + '>' +
       (S.epSensRunning ? 'Running EnergyPlus sweep… ' + S.epSensRunning.done + ' of ' + S.epSensRunning.total :
         (ep ? 'Re-run exact sweep' : 'Run exact sweep in EnergyPlus (' + nRuns + ' runs)')) + '</button></div>' +
@@ -1264,7 +1278,7 @@
   function mixCandidates(parts) {
     var shell = {}, prog = [], out = [];
     parts.forEach(function (p) {
-      sweepRanges(p.sc, p.def).forEach(function (r) {
+      measureRanges(p.sc, p.def).forEach(function (r) {
         if (isProgKey(r.key)) { if (p.u.share > 0) prog.push({id: p.u.type + '|' + r.key, key: r.key, use: p.i, lo: r.lo, hi: r.hi}); return; }
         var x = shell[r.key];
         if (!x) shell[r.key] = {lo: r.lo, hi: r.hi, n: 1};
@@ -1475,7 +1489,7 @@
   function runEpSweep() {
     var sc0 = JSON.parse(JSON.stringify(S.sc)), def = S.defaults, hash = scenarioHash(sc0);
     var jobs = [{key: null, sc: sc0}];
-    sweepRanges(sc0, def).forEach(function (r) {
+    measureRanges(sc0, def).forEach(function (r) {
       jobs.push({key: r.key, side: 'lo', sc: sweepScenario(sc0, def, r.key, r.lo)});
       jobs.push({key: r.key, side: 'hi', sc: sweepScenario(sc0, def, r.key, r.hi)});
     });
@@ -3109,13 +3123,15 @@
       h += row(mixSensitivityCard(), 'Top 5 measures',
         '<p>Each input moved, on its own, to the end of its realistic range that lowers the building\'s peak, with every use\'s load added up as in the result above.</p>' +
         '<p><b>Whole building</b> inputs (walls, windows, shape, air leaks) change every use. Inputs that belong to a use (people, lighting, equipment, setpoints, fresh air, heat recovery) change that use only and carry its name.</p>' +
-        '<p>Savings don\'t simply add up when combined. <b>Apply</b> sets the change on the left, on that use\'s tab.</p>');
+        '<p>Savings don\'t simply add up when combined. <b>Apply</b> sets the change on the left, on that use\'s tab.</p>' +
+        '<p>Window area stays at or above ' + fmt(wwrFloorNow() * 100, 0) + '% of the wall, the goal finder\'s minimum (change it there, on a single-use building).</p>');
       h += row('<div class="card"><h2>Goals and yearly energy</h2><p class="sub">The goal finder, plant cost and yearly energy work on one use for now. ' +
         'Choose a single building type in the setup bar to use them.</p></div>', 'One use for now', '<p>These tools need a model of the whole mix, which is the next step.</p>');
       return h + (S.adv ? engCard(res, g, b, ep) : '') + '</div>';
     }
     h += row(sensitivityCard('list'), 'Top 5 measures',
       '<p>Each input moved, on its own, to the end of its realistic range that lowers the peak. Savings don\'t simply add up when combined.</p>' +
+      '<p>Window area stays at or above ' + fmt(wwrFloorNow() * 100, 0) + '% of the wall, the minimum set in <b>Set a goal</b> (levers and ranges).</p>' +
       '<p>Numbers are coloured by group: lighting, internal loads (people and equipment), HVAC (setpoints, heat recovery), ventilation & infiltration, and envelope split into conduction (insulation, glazing U, shape) and solar (SHGC, shading, orientation). Window area counts as solar for cooling and conduction for heating.</p>' +
       '<p><b>Apply</b> sets the change on the left.</p>');
     if (g) h += row(optimizerCard(g), 'Set a goal',
