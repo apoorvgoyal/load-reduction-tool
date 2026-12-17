@@ -3,6 +3,7 @@ floor-by-floor combination, and the run_scenario CLI with a stand-in
 EnergyPlus. Numbers from the stand-in are placeholders."""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import unittest
@@ -14,6 +15,21 @@ sys.path.insert(0, LOADS)
 from lib import mixed, scenario  # noqa: E402
 
 FAKE = os.path.join(HERE, 'fake_energyplus.py')
+NODE = shutil.which('node')
+CORE = os.path.join(os.path.dirname(LOADS), 'web', 'core.js')
+
+
+def blend_run(profiles, groups=None):
+    """A whole-building run with given timestep totals per design day (6 steps per hour)."""
+    dds = {}
+    for key, vals in profiles.items():
+        prof = [['%02d:%02d' % divmod(10 * (i + 1), 60), v] for i, v in enumerate(vals)]
+        dds[key] = {'kind': 'heating' if key.startswith('htg') else 'cooling', 'profile': prof,
+                    'block': {'total_w': max(vals), 'sensible_w': 0.6 * max(vals), 'latent_w': 0.4 * max(vals),
+                              'outdoor_air_w': 0.3 * max(vals), 'heat_recovery_w': 0.0, 'supply_air_m3s': 1.0,
+                              'outdoor_air_m3s': 0.2, 'time': prof[vals.index(max(vals))][0]}}
+    return {'ok': True, 'scenario': {'gfa_m2': 1000}, 'design_days': dds,
+            'component_groups': groups or {'cooling': {'people': 1.0}, 'heating': {'walls': 2.0}}}
 
 
 def fake_run(profiles, n=2):
@@ -85,6 +101,50 @@ class CombineTests(unittest.TestCase):
         self.assertEqual([p['own_peak_time'] for p in out['programs']], ['00:00', '02:00'])
 
 
+class BlendTests(unittest.TestCase):
+    def runs(self):
+        import math
+        day = [100 + 900 * max(0.0, math.sin(math.pi * (i - 48) / 72)) for i in range(144)]     # peaks mid-afternoon
+        eve = [100 + 700 * max(0.0, math.sin(math.pi * (i - 90) / 54)) for i in range(144)]     # peaks in the evening
+        return [blend_run({'clg_db_0.4': day, 'htg_99.6': [500.0] * 144}),
+                blend_run({'clg_db_0.4': eve, 'htg_99.6': [300.0] * 144})]
+
+    def test_blend_is_coincident(self):
+        mix = mixed.check_mix({'mix': [{'type': 'office', 'share': 0.6}, {'type': 'hotel', 'share': 0.4}]})
+        out = mixed.blend(mix, self.runs())['design_days']
+        c = out['clg_db_0.4']
+        own = sum(m['share'] * max(r['design_days']['clg_db_0.4']['profile'][t][1] for t in range(144))
+                  for m, r in zip(mix, self.runs()))
+        self.assertLess(c['block']['total_w'], own)                 # the two peak at different hours
+        self.assertAlmostEqual(sum(u['at_peak_w'] for u in c['uses']), c['block']['total_w'])
+        self.assertAlmostEqual(out['htg_99.6']['block']['total_w'], 0.6 * 500 + 0.4 * 300)
+
+    def test_check_mix(self):
+        for bad in ([], [{'type': 'office', 'share': 0.5}], [{'type': 'office', 'share': 0.5}, {'type': 'office', 'share': 0.5}],
+                    [{'type': 'office', 'share': 1.2}], [{'type': 'office', 'share': 1, 'inputs': {'wwr': 0.2}}]):
+            with self.assertRaises(mixed.MixedError):
+                mixed.check_mix({'mix': bad})
+
+    @unittest.skipUnless(NODE, 'node not installed')
+    def test_page_blend_matches_python(self):
+        mix = mixed.check_mix({'mix': [{'type': 'office', 'share': 0.6}, {'type': 'hotel', 'share': 0.4}]})
+        py = mixed.blend(mix, self.runs())
+        js = subprocess.run([NODE, '-e', '''
+            const C = require(process.argv[1]); const d = JSON.parse(require("fs").readFileSync(0, "utf8"));
+            const b = C.blendResults(d.runs.map((r, i) => ({result: C.energyplusResult(r), share: d.shares[i]})));
+            const o = {}; for (const k in b.dd) o[k] = {total: b.dd[k].total_w, time: b.dd[k].time, uses: b.dd[k].uses};
+            o.groups = b.groups; process.stdout.write(JSON.stringify(o));''', CORE],
+            input=json.dumps({'runs': self.runs(), 'shares': [m['share'] for m in mix]}), capture_output=True, text=True)
+        self.assertEqual(js.returncode, 0, js.stderr)
+        out = json.loads(js.stdout)
+        for k, d in py['design_days'].items():
+            self.assertAlmostEqual(out[k]['total'], d['block']['total_w'], places=6)
+            self.assertEqual(out[k]['time'], d['block']['time'])
+            for a, b in zip(out[k]['uses'], d['uses']):
+                self.assertAlmostEqual(a, b['at_peak_w'], places=6)
+        self.assertEqual(out['groups'], py['component_groups'])
+
+
 class CliTests(unittest.TestCase):
     def run_cli(self, user):
         env = dict(os.environ, ENERGYPLUS_EXE=FAKE)
@@ -108,6 +168,14 @@ class CliTests(unittest.TestCase):
         self.assertEqual(mx['engine']['runs'], 3)
         self.assertEqual(mx['scenario']['n_floors'], 6)
         self.assertEqual([p['floors'] for p in mx['stack']], [[1, 1], [2, 4], [5, 6]])
+
+    def test_mix_cli(self):
+        mx = self.run_cli({'station': 'chicago', 'gfa_m2': 8000, 'n_floors': 4,
+                           'mix': [{'type': 'retail', 'share': 0.25}, {'type': 'office', 'share': 0.75}]})
+        self.assertTrue(mx['ok'], mx)
+        self.assertEqual(mx['mode'], 'mix')
+        self.assertEqual(mx['engine']['runs'], 2)
+        self.assertEqual([m['type'] for m in mx['mix']], ['retail', 'office'])
 
     def test_bad_stack_reported(self):
         out = self.run_cli({'station': 'chicago', 'stack': [{'type': 'office', 'floors': 2, 'inputs': {'wall_u': 1}}]})

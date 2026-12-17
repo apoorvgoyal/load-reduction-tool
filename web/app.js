@@ -228,7 +228,8 @@
     opt: {clg: '', htg: '', levers: {}, result: null, showLevers: false},
     energy: {cop: '', heatSource: 'gas', heatEff: '', sfp: '', efElec: '', efGas: ''}, annual: null, annualRunning: false, annualError: null,
     engine: null, running: false, runError: null, custom: {}, rebuild: false, compare: [], cmpAll: false, hiddenMeasures: {}, infFacade: null,
-    sys: {vavMin: '', lossC: '', lossH: ''}, campus: {station: null, list: [], ep: {}, running: null, error: null}};
+    sys: {vavMin: '', lossC: '', lossH: ''}, campus: {station: null, list: [], ep: {}, running: null, error: null},
+    mix: null, mixEp: {}, adv: false, setup: {station: '', gfa: '', floors: '', type: ''}, setupDone: false};
 
   function stationById(id) {
     for (var i = 0; i < D.stations.length; i++) if (D.stations[i].id === id) return D.stations[i];
@@ -256,13 +257,215 @@
     S.sc.station = S.station;
   }
 
+  // ── Mixed use (share of floor area) ─────────────────────────────────────
+  // S.mix is null for one use, else {uses: [{type, share (%), prog}], active, open}.
+  // S.sc always holds the shared shell plus the ACTIVE use's program inputs,
+  // so the input sections edit that use; the others keep theirs in `prog`.
+  // Each use is the whole building as that use; results are blended by share
+  // (core.js blendResults, mirrored in engine/lib/mixed.py blend).
+  var PROGRAM_FIELDS = ['m2_per_person', 'activity_w_per_person', 'lpd_w_m2', 'epd_w_m2', 'unoccupied_internal_fraction',
+    'occ_start_h', 'occ_hours', 'occ_days_per_week', 't_heat_c', 't_cool_c', 'setback_heat_c', 'setup_cool_c',
+    'oa_per_person_ls', 'oa_per_area_ls_m2', 'oa_ach', 'oa_unoccupied_fraction', 'hvac_start_before_occ_h',
+    'erv_sensible_eff', 'erv_latent_eff', 'cooling_supply_air_c', 'heating_supply_air_c'];   // engine/lib/mixed.py
+  var USE_COLORS = ['#1D5FB4', '#B4500F', '#5B6B7B', '#2E8B57', '#7B4FB0', '#13A3A3', '#8A6D1E', '#C23B3B', '#D45B9A'];
+  function progOf(sc) { var o = {}; PROGRAM_FIELDS.forEach(function (k) { if (k in sc) o[k] = sc[k]; }); return o; }
+  function typeDefaults(type) { return C.defaults(D, type, S.czOverride || stationZone()); }
+  function typeLabel(t) { return D.archetypes.types[t] ? D.archetypes.types[t].label : t; }
+  var SHORT_LABEL = {hotel: 'Hotel', higher_ed: 'Higher ed', lab: 'Lab', school: 'School', sports: 'Sports', stadium: 'Stadium'};
+  function shortLabel(t) { return SHORT_LABEL[t] || typeLabel(t).split(/ [(\/]/)[0]; }
+  function syncActive() { if (S.mix && S.sc) S.mix.uses[S.mix.active].prog = progOf(S.sc); }
+  function useScenario(i) {
+    var u = S.mix.uses[i], sc = JSON.parse(JSON.stringify(S.sc));
+    if (i !== S.mix.active) Object.keys(u.prog).forEach(function (k) { sc[k] = u.prog[k]; });
+    sc.type = u.type;
+    return sc;
+  }
+  function setActiveType(type) {
+    var d = typeDefaults(type);
+    S.type = type; S.prov = d.provenance; S.verify = d.verify; S.defaults = JSON.parse(JSON.stringify(d.scenario));
+  }
+  function switchUse(i) {
+    if (!S.mix || i === S.mix.active || !S.mix.uses[i]) return;
+    syncActive();
+    S.mix.active = i;
+    var u = S.mix.uses[i];
+    setActiveType(u.type);
+    Object.keys(u.prog).forEach(function (k) { S.sc[k] = u.prog[k]; });
+    S.sc.type = u.type; S.custom = {}; S.rebuild = true;
+  }
+  function newUse(type, share) { return {type: type, share: share, prog: progOf(typeDefaults(type).scenario)}; }
+  // Shares stay at 100%: moving one rescales the others in proportion.
+  function setShare(i, v) {
+    var us = S.mix.uses, rest = 0;
+    v = Math.max(0, Math.min(100, v));
+    us.forEach(function (u, j) { if (j !== i) rest += u.share; });
+    us.forEach(function (u, j) { if (j !== i) u.share = rest > 0 ? u.share * (100 - v) / rest : (100 - v) / (us.length - 1); });
+    us[i].share = v;
+  }
+  function addUse(type) {
+    syncActive();
+    var n = S.mix.uses.length, s = 100 / (n + 1);
+    S.mix.uses.forEach(function (u) { u.share = u.share * (100 - s) / 100; });
+    S.mix.uses.push(newUse(type, s));
+  }
+  function removeUse(i) {
+    syncActive();
+    var us = S.mix.uses, gone = us[i].share;
+    us.splice(i, 1);
+    var rest = 100 - gone;
+    us.forEach(function (u) { u.share = rest > 0 ? u.share * 100 / rest : 100 / us.length; });
+    var a = S.mix.active;
+    S.mix.active = -1;                       // reload the program inputs of the new active use
+    var na = a === i ? 0 : (a > i ? a - 1 : a);
+    setActiveType(us[na].type); S.mix.active = na;
+    Object.keys(us[na].prog).forEach(function (k) { S.sc[k] = us[na].prog[k]; });
+    S.sc.type = us[na].type; S.custom = {}; S.rebuild = true;
+  }
+  // Each use's result: EnergyPlus when every use has a run matching its
+  // current inputs (so the blend is all one source), else the instant estimates.
+  function useResults() {
+    syncActive();
+    var scs = S.mix.uses.map(function (u, i) { return useScenario(i); });
+    var allEp = S.mix.uses.every(function (u, i) { var e = S.mixEp[u.type]; return e && e.hash === scenarioHash(scs[i]); });
+    return S.mix.uses.map(function (u, i) { return {u: u, i: i, sc: scs[i], res: resultFor(scs[i], allEp ? S.mixEp[u.type] : null)}; });
+  }
+  function currentResult() {
+    if (!S.mix) return resultFor(S.sc, S.ep);
+    var parts = useResults(), bad = parts.filter(function (p) { return p.res.source === 'none'; })[0];
+    if (bad) { var r = Object.assign({}, bad.res); r.mixUse = bad.u.type; return r; }
+    var live = parts.filter(function (p) { return p.u.share > 0; });
+    var out = C.blendResults(live.map(function (p) { return {result: p.res, share: p.u.share / 100}; }));
+    var fails = parts.filter(function (p) { return p.res.failed; }).map(function (p) { return Object.assign({type: p.u.type}, p.res.failed); });
+    if (fails.length) out.failed = fails.reduce(function (a, b) { return b.worst > a.worst ? b : a; });
+    var hos = parts.map(function (p) { return p.res.model && p.res.model.holdout; }).filter(Boolean);
+    out.worstHoldout = hos.length ? Math.max.apply(null, hos.map(function (h) { return h.worst_governing_p95_pct || 0; })) : null;
+    out.parts = live;
+    return out;
+  }
+
+  // ── Project setup bar: four entries asked each time the tool opens ──────
+  // S.setup holds what was typed; S.setupDone once all four are valid.
+  function setupValid(s) {
+    return !!(s.station && stationById(s.station).id === s.station && parseFloat(s.gfa) > 0 &&
+      parseInt(s.floors, 10) >= 1 && (s.type === 'mixed' || D.archetypes.types[s.type]));
+  }
+  function setupFromState() {
+    S.setup = {station: S.station, gfa: S.sc ? +toDisp('m2', S.sc.gfa_m2).toFixed(0) : '', floors: S.sc ? S.sc.n_floors : '',
+      type: S.mix ? 'mixed' : S.type};
+  }
+  function applySetup(changed) {
+    var s = S.setup, first = !S.setupDone;
+    var gfa = isIP() ? parseFloat(s.gfa) / UNITS.m2.k : parseFloat(s.gfa), nf = parseInt(s.floors, 10);
+    if (first || changed === 'station' || changed === 'type') {
+      var prevMix = S.mix, prevType = S.type;
+      S.station = s.station; S.czOverride = first ? null : S.czOverride;
+      if (s.type === 'mixed') {
+        if (!prevMix || first) {
+          // A starting split for the user to change: the type already chosen (or office) and one more.
+          var a = (!first && D.archetypes.types[prevType]) ? prevType : 'office', b = a === 'retail' ? 'office' : 'retail';
+          S.mix = {uses: [], active: 0, open: true};
+          S.type = a; S.sc = first ? null : S.sc; resetScenario();
+          S.mix.uses = [newUse(a, 50), newUse(b, 50)];
+          S.mix.uses[0].prog = progOf(S.sc);
+        } else { syncActive(); setActiveType(S.mix.uses[S.mix.active].type); }
+      } else {
+        S.mix = null; S.type = s.type;
+        if (first) S.sc = null;
+        resetScenario();
+      }
+      if (changed === 'station' && S.mix) {       // envelope defaults follow the new climate zone
+        var keepProg = progOf(S.sc); resetScenario(); Object.keys(keepProg).forEach(function (k) { S.sc[k] = keepProg[k]; });
+      }
+      S.ep = null; S.mixEp = {};
+    }
+    S.sc.gfa_m2 = gfa; S.sc.n_floors = nf; S.sc.station = S.station;
+    if (S.mix) S.sc.type = S.mix.uses[S.mix.active].type;
+    S.setupDone = true; S.custom = {}; S.rebuild = true;
+  }
+  function setupBarHtml() {
+    var s = S.setup, done = setupValid(s), n = 0;
+    if (s.station) n++; if (parseFloat(s.gfa) > 0) n++; if (parseInt(s.floors, 10) >= 1) n++; if (s.type) n++;
+    var h = '<section class="setup" aria-label="Project setup">' + (S.setupDone ? '' :
+      '<p class="setup-intro"><b>Start with four entries.</b> Asked each time the tool opens; everything below fills in from them. ' +
+      'Or open a saved project from the Project menu.</p>') + '<div class="setup-row">';
+    h += '<label class="sf sf-loc"><span>Location *</span><select id="s-station"><option value="">Choose a location</option>' +
+      D.stations.map(function (x) { return '<option value="' + x.id + '"' + (x.id === s.station ? ' selected' : '') + '>' + esc(x.label) + '</option>'; }).join('') + '</select></label>';
+    h += '<label class="sf sf-gfa"><span>Floor area *</span><span class="in"><input id="s-gfa" type="number" min="0" inputmode="decimal" placeholder="e.g. ' +
+      (isIP() ? '100,000' : '10,000') + '" value="' + esc(s.gfa) + '"><span class="sfx">' + (isIP() ? 'ft²' : 'm²') + '</span></span></label>';
+    h += '<label class="sf sf-n"><span>Floors *</span><input id="s-floors" type="number" min="1" max="60" step="1" inputmode="numeric" placeholder="e.g. 4" value="' + esc(s.floors) + '"></label>';
+    h += '<label class="sf sf-type"><span>Building type *</span><select id="s-type"><option value="">Choose a type</option>' +
+      Object.keys(D.archetypes.types).map(function (k) { return '<option value="' + k + '"' + (k === s.type ? ' selected' : '') + '>' + esc(typeLabel(k)) + '</option>'; }).join('') +
+      '<option value="mixed"' + (s.type === 'mixed' ? ' selected' : '') + '>Mixed use: split between several types</option></select></label>';
+    h += '<span class="setup-st' + (done && S.setupDone ? ' ok' : '') + '">' + (done && S.setupDone ? '✓ Ready' : n + ' of 4 done') + '</span>';
+    return h + '</div></section>';
+  }
+  function useIntensity(p) {      // whole building as this use: governing peaks per 1,000 ft² (or per 100 m²)
+    var g = p.res.source === 'none' ? null : governed(p.res, p.sc);
+    if (!g) return null;
+    var per = isIP() ? p.sc.gfa_m2 * C.FT2_PER_M2 / 1000 : p.sc.gfa_m2 / 100;
+    return {c: capC(g.clg) / per, h: capH(g.htg) / per};
+  }
+  function splitPanelHtml() {
+    if (!S.mix || !S.setupDone) return '';
+    var m = S.mix, gfa = S.sc.gfa_m2;
+    var strip = '<div class="split-strip" aria-hidden="true">' + m.uses.map(function (u, i) {
+      return '<span data-seg-i="' + i + '" style="flex:' + Math.max(u.share, 0.001) + ' 1 0;background:' + USE_COLORS[i % USE_COLORS.length] + '"></span>';
+    }).join('') + '</div>';
+    var summary = m.uses.map(function (u) { return shortLabel(u.type) + ' ' + fmt(u.share, 1) + '%'; }).join(' · ');
+    if (!m.open) return '<section class="split closed" aria-label="Program split"><b>Program split</b>' + strip +
+      '<span class="split-sum">' + esc(summary) + '</span><button type="button" class="btn secondary" id="b-split" aria-expanded="false">Edit split ▾</button></section>';
+    var unused = Object.keys(D.archetypes.types).filter(function (k) { return !m.uses.some(function (u) { return u.type === k; }); });
+    var h = '<section class="split" aria-label="Program split"><div class="split-main"><div class="split-head"><h2>Program split</h2>' +
+      '<span class="sub">Share of floor area. Moving one slider rescales the others to 100%.</span><span class="ws-sp"></span>' +
+      '<button type="button" class="btn text" id="b-split" aria-expanded="true">Hide ▴</button></div>' + strip;
+    m.uses.forEach(function (u, i) {
+      h += '<div class="split-row"><i class="dot" style="background:' + USE_COLORS[i % USE_COLORS.length] + '"></i>' +
+        '<label for="s-share-' + i + '">' + esc(typeLabel(u.type)) + '</label>' +
+        '<input type="range" id="s-share-' + i + '" data-share="' + i + '" min="0" max="100" step="0.5" value="' + u.share.toFixed(1) + '">' +
+        '<span class="in pct"><input type="number" data-sharen="' + i + '" min="0" max="100" step="0.5" aria-label="Share of ' + esc(typeLabel(u.type)) + ', percent" value="' + u.share.toFixed(1) + '"><span class="sfx">%</span></span>' +
+        '<span class="split-area" data-area-i="' + i + '">' + area(gfa * u.share / 100) + '</span>' +
+        (m.uses.length > 2 ? '<button type="button" class="btn text split-del" data-use-del="' + i + '" aria-label="Remove ' + esc(typeLabel(u.type)) + '">×</button>' : '<span class="split-del"></span>') + '</div>';
+    });
+    h += '<div class="split-foot">' + (unused.length ? '<label>Add a use <select id="s-add-use"><option value="">Choose…</option>' +
+      unused.map(function (k) { return '<option value="' + k + '">' + esc(typeLabel(k)) + '</option>'; }).join('') + '</select></label>' : '') +
+      '<span class="sub">Each use is simulated as the whole building and blended by share, as if it were spread over every floor.</span></div></div>';
+    var rows = useResults().map(function (p) { var x = useIntensity(p); return '<tr><td>' + esc(shortLabel(p.u.type)) + '</td><td class="num">' +
+      (x ? fmt(x.c, 2) + ' ' + uC() : '–') + '</td><td class="num">' + (x ? fmt(x.h, isIP() ? 1 : 2) + ' ' + uH() : '–') + '</td></tr>'; }).join('');
+    h += '<aside class="split-side"><h3>What each use adds</h3><table class="t"><thead><tr><th>Per ' + (isIP() ? '1,000 ft²' : '100 m²') +
+      ' of…</th><th class="num">Cooling</th><th class="num">Heating</th></tr></thead><tbody>' + rows + '</tbody></table>' +
+      '<p class="sub">Each use as the whole building. Moving area to a use with a higher figure raises the peak.</p></aside>';
+    return h + '</section>';
+  }
+  // While a slider is dragged: update the numbers in place (re-rendering would drop the drag).
+  function updateSplitDom() {
+    S.mix.uses.forEach(function (u, i) {
+      var r = document.getElementById('s-share-' + i), nb = document.querySelector('[data-sharen="' + i + '"]');
+      var ar = document.querySelector('[data-area-i="' + i + '"]'), sg = document.querySelector('[data-seg-i="' + i + '"]');
+      if (r && document.activeElement !== r) r.value = u.share.toFixed(1);
+      if (nb && document.activeElement !== nb) nb.value = u.share.toFixed(1);
+      if (ar) ar.textContent = area(S.sc.gfa_m2 * u.share / 100);
+      if (sg) sg.style.flex = Math.max(u.share, 0.001) + ' 1 0';
+    });
+  }
+  // Redraw the setup bar and split panel, unless nothing changed. Replacing a
+  // focused field fires its change event, which re-enters here: skip that.
+  function refreshTop() {
+    var el = document.getElementById('ws-top');
+    if (!el || S.inTop) return;
+    var html = setupBarHtml() + splitPanelHtml();
+    if (html === S.topHtml && el.innerHTML) return;
+    S.inTop = true;
+    try { el.innerHTML = html; S.topHtml = html; } finally { S.inTop = false; }
+  }
+
   // Everything the page remembers between visits. The same object is the
   // content of a project file (Project menu).
   function snapshot() {
     return {type: S.type, station: S.station, czOverride: S.czOverride,
       coolPct: S.coolPct, heatPct: S.heatPct, sc: S.sc, baseline: S.baseline, tab: S.tab, bdMode: S.bdMode, units: S.units,
       showSources: S.showSources, plant: S.plant, rates: S.rates, energy: S.energy, annual: S.annual, compare: S.compare, sys: S.sys, hiddenMeasures: S.hiddenMeasures, infFacade: S.infFacade,
-      campus: {station: S.campus.station, list: S.campus.list, ep: S.campus.ep}};
+      campus: {station: S.campus.station, list: S.campus.list, ep: S.campus.ep},
+      mix: S.mix ? (syncActive(), {uses: S.mix.uses, active: S.mix.active, open: S.mix.open}) : null, adv: S.adv};
   }
 
   function save() {
@@ -291,6 +494,14 @@
     S.infFacade = typeof s.infFacade === 'number' ? s.infFacade : null;
     if (s.sys) ['vavMin', 'lossC', 'lossH'].forEach(function (k) { if (s.sys[k] != null) S.sys[k] = s.sys[k]; });
     if (s.campus) { S.campus.station = s.campus.station || null; S.campus.list = s.campus.list || []; S.campus.ep = s.campus.ep || {}; }
+    S.adv = !!s.adv;
+    S.mix = null; S.mixEp = {};
+    var mx = s.mix;
+    if (mx && Array.isArray(mx.uses) && mx.uses.length >= 2 && mx.uses.every(function (u) { return u && D.archetypes.types[u.type] && okNum(u.share) && u.prog; })) {
+      var act = mx.active >= 0 && mx.active < mx.uses.length ? mx.active : 0;
+      S.mix = {uses: mx.uses.map(function (u) { return {type: u.type, share: u.share, prog: u.prog}; }), active: act, open: mx.open !== false};
+      if (S.mix.uses[act].type !== S.type) { S.mix = null; }        // inconsistent: drop the split
+    }
     return true;
   }
 
@@ -382,7 +593,22 @@
       return {name: String(b.name || 'Building ' + (i + 1)).slice(0, 60), type: b.type, gfa_m2: b.gfa_m2, n_floors: Math.round(b.n_floors),
         sc: b.sc && cst ? cleanScenario(b.sc, b.type, cst) : null};
     }).filter(Boolean);
-    return {type: type, station: s.station, czOverride: s.czOverride, coolPct: s.coolPct, heatPct: s.heatPct, sc: sc,
+    var mixc = null;
+    if (s.mix && Array.isArray(s.mix.uses) && s.mix.uses.length >= 2 && s.mix.uses.length <= 9) {
+      var seenT = {}, uses = s.mix.uses.map(function (u) {
+        if (!u || !D.archetypes.types[u.type] || seenT[u.type] || !(okNum(u.share) && u.share >= 0 && u.share <= 100)) return null;
+        seenT[u.type] = true;
+        var full = cleanScenario(Object.assign({climate_zone: sc.climate_zone}, u.prog || {}), u.type, s.station);
+        return full && {type: u.type, share: u.share, prog: progOf(full)};
+      });
+      var tot = uses.reduce(function (t, u) { return t + (u ? u.share : 0); }, 0);
+      if (uses.every(Boolean) && tot > 0) {
+        uses.forEach(function (u) { u.share = u.share * 100 / tot; });
+        var act = s.mix.active >= 0 && s.mix.active < uses.length ? s.mix.active : 0;
+        if (uses[act].type === type) mixc = {uses: uses, active: act, open: s.mix.open !== false};
+      }
+    }
+    return {mix: mixc, adv: s.adv === true, type: type, station: s.station, czOverride: s.czOverride, coolPct: s.coolPct, heatPct: s.heatPct, sc: sc,
       baseline: bsc ? {sc: bsc, ep: null} : null, tab: s.tab, bdMode: s.bdMode, units: s.units, plant: plant, rates: rates,
       energy: energy, annual: null, compare: compare, sys: sys, hiddenMeasures: hidden,
       infFacade: okNum(s.infFacade) && s.infFacade >= 0 ? s.infFacade : null, campus: {station: cst, list: list, ep: {}}};
@@ -402,6 +628,7 @@
       S.ep = null; S.epSens = null; S.epSensRunning = null; S.epSensError = null; S.runError = null; S.annualError = null;
       S.custom = {}; S.rebuild = true; S.opt.result = null; S.campus.error = null;
       applyState(st);
+      setupFromState(); S.setupDone = true;
       save();
       projectMsg('Opened ' + file.name.slice(0, 80) + '. Inputs and settings are restored. EnergyPlus results are not kept in project files: run them again if you need them.', false);
       if (location.hash === '#workspace') route(); else location.hash = '#workspace';
@@ -446,7 +673,7 @@
   function engineInput(sc) {
     var out = {};
     Object.keys(D.fields).forEach(function (k) { if (sc[k] !== undefined) out[k] = sc[k]; });
-    out.station = S.station; out.type = S.type;
+    out.station = S.station; out.type = sc.type || S.type;
     return out;
   }
   function tons(w) { return w / 1000 / C.KW_PER_TON; }
@@ -1585,7 +1812,8 @@
     if (v === 'inputs' || v === 'results') {            // old deep links
       history.replaceState(null, '', '#workspace'); v = 'workspace';
     }
-    return VIEWS.indexOf(v) >= 0 ? v : 'start';
+    if (v === 'start' || VIEWS.indexOf(v) < 0) v = 'workspace';        // the start page became the setup bar
+    return v;
   }
   function renderSteps(v) {
     var labels = {start: 'Choose building', inputs: 'Describe it', results: 'Results'}, st = document.getElementById('steps');
@@ -1596,12 +1824,17 @@
         labels[k] + '</a></li>';
     }).join('') + '</ol>';
   }
+  // Replacing a focused field fires its change event, which would re-enter a
+  // redraw already under way; the redraw in progress shows the same state.
   function renderView() {
+    if (S.inRender) return;
+    S.inRender = true;
+    try { renderViewNow(); } finally { S.inRender = false; }
+  }
+  function renderViewNow() {
     var v = currentView(), el = document.getElementById('view');
     renderSteps(v);
-    if (v === 'start') {
-      el.innerHTML = startView();
-    } else if (v === 'workspace') {
+    if (v === 'workspace') {
       var pin = document.getElementById('pane-in');
       if (!pin || S.rebuild) {
         var yi = pin ? pin.scrollTop : 0, po = document.getElementById('pane-out'), yo = po ? po.scrollTop : 0;
@@ -1610,6 +1843,7 @@
         watchPeaks();
       } else if (S.rightOnly) refreshRight();
       else refreshInputs();
+      if (!S.dragging) refreshTop();
       S.rebuild = false; S.rightOnly = false;
       cmpButtons(); baseButtons();
     } else if (v === 'compare') {
@@ -1916,8 +2150,16 @@
   function leftPane() {
     var open = S.openSec || 'envelope';
     var h = '<div class="lp"><h1 class="lp-title">Describe your building</h1><p class="lp-sub">Typical values are filled in. Change anything — results on the right update instantly.</p>' +
-      '<p class="todo-note">Presets are steps from Typical (most are 20% below or above); each says which. Use Custom for an exact value.</p><div class="acc">';
-    SECTIONS.concat([SYS_SEC, COST_SEC]).forEach(function (sec, i) {
+      '<p class="todo-note">Presets are steps from Typical (most are 20% below or above); each says which. Use Custom for an exact value.</p>';
+    if (S.mix) {
+      h += '<div class="use-tabs"><span class="use-tabs-t">Inputs for</span><div role="tablist" aria-label="Use">' + S.mix.uses.map(function (u, i) {
+        var on = i === S.mix.active;
+        return '<button type="button" role="tab" aria-selected="' + on + '" data-use="' + i + '"' + (on ? ' class="on"' : '') + '><i class="dot" style="background:' +
+          USE_COLORS[i % USE_COLORS.length] + '"></i>' + esc(shortLabel(u.type)) + '</button>';
+      }).join('') + '</div><p class="sub">People &amp; equipment, fresh air (except airtightness) and schedule apply to the selected use; size and envelope to the whole building.</p></div>';
+    }
+    h += '<div class="acc">';
+    SECTIONS.concat(S.adv ? [SYS_SEC, COST_SEC] : [COST_SEC]).forEach(function (sec, i) {
       var isOpen = open === sec.id, stt = sectionStatus(sec);
       h += '<section class="acc-sec' + (isOpen ? ' open' : '') + '" id="sec-' + sec.id + '"><h2 class="acc-h"><button type="button" class="acc-btn" aria-expanded="' + isOpen +
         '" aria-controls="body-' + sec.id + '" data-acc="' + sec.id + '"><span class="n">' + (i + 1) + '</span><span class="acc-t">' + esc(sec.title) + '</span>' +
@@ -1925,23 +2167,30 @@
         '<div class="acc-body" id="body-' + sec.id + '"' + (isOpen ? '' : ' hidden') + '>' + (sec.id === 'cost' ? costSectionBody() : sec.id === 'system' ? sysSectionBody() :
           '<p class="sec-note">' + esc(sec.desc) + '</p>' + sectionQs(sec).map(questionHtml).join('')) + '</div></section>';
     });
-    h += '</div><details class="adv2" id="sec-advanced"' + (S.open.advanced ? ' open' : '') + '><summary>Advanced settings</summary><div class="adv-body">';
-    advancedKeys().forEach(function (k) { var f = fieldSpec(k); h += fieldHtml(f[0], f[1], f[2], f[3]); });
-    return h + czFieldHtml() + '</div></details></div>';
+    h += '</div>';
+    if (S.adv) {
+      h += '<section class="adv-panel" id="sec-advanced"><h2>Advanced settings</h2><div class="adv-body">';
+      advancedKeys().forEach(function (k) { var f = fieldSpec(k); h += fieldHtml(f[0], f[1], f[2], f[3]); });
+      h += czFieldHtml() + '</div></section>';
+    }
+    return h + '<div class="adv-switch"><button type="button" role="switch" class="tg' + (S.adv ? ' on' : '') + '" id="b-adv" aria-checked="' + S.adv +
+      '"><span class="tg-track"><span class="tg-knob"></span></span></button><label for="b-adv"><b>Advanced settings</b><span>More inputs here: design condition, sizing, ' +
+      'supply air, zones, system allowances. Engineering detail in the results.</span></label></div></div>';
   }
   function tabLabel() {
-    var res = resultFor(S.sc, S.ep), g = res.source === 'none' ? null : governed(res, S.sc);
+    var res = currentResult(), g = res.source === 'none' ? null : governed(res, S.sc);
     return 'Results' + (g ? ' · ' + fmt(capC(g.clg), 0) + (isIP() ? ' t' : ' kW') + ' · ' + fmt(capH(g.htg), 0) + ' ' + uH() : '');
   }
   function workspaceView() {
     var st = stationById(S.station), tab = S.wsTab || 'inputs';
-    var h = '<div class="ws" data-tab="' + tab + '"><header class="ws-head"><a class="brand" href="#start" aria-label="Peak Load Tool, start page">' +
+    var h = '<div class="ws' + (S.setupDone ? '' : ' ws-locked') + '" data-tab="' + tab + '"><header class="ws-head"><a class="brand" href="#workspace" aria-label="Peak Load Tool">' +
       '<svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><rect x="1" y="1" width="30" height="30" rx="6" fill="#15202B"/><path d="M9 22V12l7-4 7 4v10" fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round"/><path d="M13 22v-5h6v5" fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round"/></svg>' +
-      '<span class="brand-title">Peak Load Tool</span></a><span class="ctx-chip">' + icon((TYPE_UI[S.type] || {}).icon, 'ico-xs') + esc(D.archetypes.types[S.type].label) + ' · ' + esc(st.label) + '</span>' +
-      '<a class="chg" href="#start">Change</a><a class="chg" href="#campus">Campus</a><span class="ws-sp"></span><div id="ws-units">' + unitsToggle() + '</div>' +
+      '<span class="brand-title">Peak Load Tool</span></a>' +
+      '<a class="chg" href="#campus">Campus</a><span class="ws-sp"></span><div id="ws-units">' + unitsToggle() + '</div>' +
       '<button type="button" class="btn text" id="b-reset">Reset to typical</button><span id="ws-base" class="ws-base">' + baseButtonsHtml() + '</span>' +
       '<span id="ws-cmp" class="ws-cmp">' + cmpButtonsHtml() + '</span>' +
-      projectButtons() + '<button type="button" class="btn" id="b-report">Download report</button></header>' +
+ projectButtons() + '<button type="button" class="btn" id="b-report">Download report</button></header>' +
+      '<div id="ws-top" class="ws-top">' + (S.topHtml = setupBarHtml() + splitPanelHtml()) + '</div>' +
       '<div class="ws-tabs" role="tablist" aria-label="Workspace"><button type="button" role="tab" data-wstab="inputs" aria-selected="' + (tab === 'inputs') + '">Inputs</button>' +
       '<button type="button" role="tab" data-wstab="results" aria-selected="' + (tab === 'results') + '" id="tab-results">' + esc(tabLabel()) + '</button></div>' +
       '<div class="ws-body"><section class="pane pane-in" id="pane-in" aria-label="Inputs">' + leftPane() + '</section>' +
@@ -2102,7 +2351,7 @@
   function campusView() {
     var st = campusStation(), types = D.archetypes.types, rows = S.campus.list.map(function (b) { var r = campusRow(b); r.b = b; return r; });
     var engineOn = S.engine && S.engine.available, run = S.campus.running;
-    var h = '<div class="cmp"><header class="ws-head"><a class="brand" href="#start" aria-label="Peak Load Tool, start page">' +
+    var h = '<div class="cmp"><header class="ws-head"><a class="brand" href="#workspace" aria-label="Peak Load Tool">' +
       '<svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><rect x="1" y="1" width="30" height="30" rx="6" fill="#15202B"/><path d="M9 22V12l7-4 7 4v10" fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round"/><path d="M13 22v-5h6v5" fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round"/></svg>' +
       '<span class="brand-title">Peak Load Tool</span></a><span class="ws-sp"></span><div id="ws-units">' + unitsToggle() + '</div>' +
       (rows.length ? '<button type="button" class="btn text" id="b-cp-clear">Clear all</button>' : '') +
@@ -2276,6 +2525,7 @@
     return -1;
   }
   function cmpButtonsHtml() {
+    if (S.mix) return '<button type="button" class="btn secondary" disabled title="Comparing options works for one use for now">Save to compare</button>';
     var n = S.compare.length, at = cmpSavedIndex(), save, nAll = n + (S.baseline ? 1 : 0);
     if (at >= 0) save = '<button type="button" class="btn secondary" disabled>✓ Saved · ' + esc(S.compare[at].name) + '</button>';
     else if (n >= CMP_MAX) save = '<button type="button" class="btn secondary" disabled title="Remove one on the Compare page to save another">' + CMP_MAX + ' saved (most)</button>';
@@ -2285,6 +2535,7 @@
   function cmpButtons() { var el = document.getElementById('ws-cmp'); if (el) el.innerHTML = cmpButtonsHtml(); }
   // Baseline: saved inputs (and their EnergyPlus run, if any) that results are compared against.
   function baseButtonsHtml() {
+    if (S.mix) return '<button type="button" class="btn secondary" disabled title="Baselines work for one use for now">Save as baseline</button>';
     if (!S.baseline) return '<button type="button" class="btn secondary" id="b-base" title="Keep these inputs; results then show the change from them">Save as baseline</button>';
     var same = scenarioHash(S.baseline.sc) === scenarioHash(S.sc);
     return (same ? '<button type="button" class="btn secondary" disabled title="These inputs are your baseline">✓ Baseline</button>'
@@ -2390,7 +2641,7 @@
     var gs = S.compare.map(function (o, i) { return {o: o, g: cmpResult(o), idx: i}; });
     var bo = baselineOption();
     if (bo) gs.unshift({o: bo, g: cmpResult(bo), base: true});
-    var h = '<div class="cmp"><header class="ws-head"><a class="brand" href="#start" aria-label="Peak Load Tool, start page">' +
+    var h = '<div class="cmp"><header class="ws-head"><a class="brand" href="#workspace" aria-label="Peak Load Tool">' +
       '<svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><rect x="1" y="1" width="30" height="30" rx="6" fill="#15202B"/><path d="M9 22V12l7-4 7 4v10" fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round"/><path d="M13 22v-5h6v5" fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round"/></svg>' +
       '<span class="brand-title">Peak Load Tool</span></a><span class="ws-sp"></span><div id="ws-units">' + unitsToggle() + '</div>' +
       (gs.length ? '<button type="button" class="btn text" id="b-cmp-clear">Clear all</button>' : '') +
@@ -2589,26 +2840,33 @@
       '</tbody></table></div><p class="sub">' + esc(run.station.weather_file) + ' · ' + fmt(S.sc.occ_days_per_week, 0) + ' occupied days a week. Fan energy follows the airflow the loads need (a variable-volume fan).</p></div>';
   }
   function rightPane() {
-    var res = resultFor(S.sc, S.ep), g = res.source === 'none' ? null : governed(res, S.sc);
+    if (!S.setupDone) return '<div class="wrap rp"><div class="rp-head"><h2 class="rp-title">Results</h2></div>' +
+      '<div class="empty-results">Peaks appear here once the four entries above are filled in: location, floor area, floors and building type.</div></div>';
+    var res = currentResult(), g = res.source === 'none' ? null : governed(res, S.sc);
     var b = null;
     if (S.baseline) { var bRes = resultFor(S.baseline.sc, S.baseline.ep); b = bRes.source === 'none' ? null : governed(bRes, S.baseline.sc); }
     var ref = b, refName = 'your baseline';
-    if (!ref && g && g.source === 'surrogate') { ref = typicalResult(); refName = 'typical'; }
+    if (!ref && g && g.source === 'surrogate' && !S.mix) { ref = typicalResult(); refName = 'typical'; }
     var m = SUR[modelKeyFor(S.type, S.station)], ho = m && m.holdout, engineOn = S.engine && S.engine.available, ep = g && g.source === 'energyplus';
+    var nUse = res.mixed ? res.parts.length : 1, runs = nUse > 1 ? ' · ' + nUse + ' runs' : '';
+    if (res.mixed) ho = res.worstHoldout != null ? {worst_governing_p95_pct: res.worstHoldout} : null;
     var h = '<div class="wrap rp"><div class="rp-head"><h2 class="rp-title">Results</h2>' +
-      (g ? '<span class="badge-src ' + (ep ? 'ep' : (g.failed ? 'ind' : 'sur')) + '">' + (ep ? 'Full simulation · EnergyPlus' : g.failed ? srcText(g) : 'Instant estimate' +
+      (g ? '<span class="badge-src ' + (ep ? 'ep' : (g.failed ? 'ind' : 'sur')) + '">' + (ep ? 'Full simulation · EnergyPlus' + runs : g.failed ? srcText(g) :
+        'Instant estimate' + (res.mixed ? ' · ' + nUse + ' models' : '') +
         (ho && ho.worst_governing_p95_pct != null ? ' · within ~' + fmt(Math.ceil(ho.worst_governing_p95_pct), 0) + '%' : '')) + '</span>' : '<span class="badge-src none">No instant estimate</span>') +
       '<span class="ws-sp"></span>' +
       '<button type="button" class="btn' + (g && g.failed && !ep ? ' primary' : '') + '" id="b-run"' + (engineOn && !S.running ? '' : ' disabled') + '>' +
-      (S.running ? esc(S.engineMsg || 'Running EnergyPlus…') : (ep ? 'Re-run full simulation' : g && g.failed ? 'Confirm with EnergyPlus · ~4 sec' : 'Run full simulation · ~4 sec')) + '</button>' +
+      (S.running ? esc(S.engineMsg || 'Running EnergyPlus…') : (ep ? 'Re-run full simulation' : g && g.failed ? 'Confirm with EnergyPlus · ~' + 4 * nUse + ' sec' :
+        'Run full simulation · ~' + 4 * nUse + ' sec')) + runs + '</button>' +
       (g ? peaksPinned(g, ref, refName) : '') + '</div>';
     if (!engineOn) h += '<p class="sub">' + esc((S.engine && S.engine.reason) || '') + '</p>';
     if (S.runError) h += '<div class="note bad">' + esc(S.runError) + '</div>';
     if (g) {
-      if (g.source === 'surrogate') h += surrogateNotes(res, g);
+      if (g.source === 'surrogate') h += res.mixed ? mixedNotes(res) : surrogateNotes(res, g);
+      else if (res.mixed) h += '<div class="note info">One EnergyPlus run per use, each as the whole building; the runs are weighted by share and added hour by hour on every design day, so these are the building\'s coincident peaks.</div>';
       if (g.cf !== 1 || g.hf !== 1) h += '<div class="note info">Includes sizing factors: cooling ×' + fmt(g.cf, 2) + ', heating ×' + fmt(g.hf, 2) + '.</div>';
       if (b && b.source !== g.source) h += '<div class="note warn">Your baseline and these results come from different sources (' + b.source + ' vs ' + g.source + '). Compare like with like before quoting the difference.</div>';
-    } else h += '<div class="note warn">' + noResultHtml(res) + (S.baseline && engineOn ? '<p class="sub">The comparison with your baseline appears once this scenario has a result.</p>' : '') + '</div>';
+    } else h += '<div class="note warn">' + (res.mixUse ? '<b>' + esc(typeLabel(res.mixUse)) + ':</b> ' : '') + noResultHtml(res) + (S.baseline && engineOn ? '<p class="sub">The comparison with your baseline appears once this scenario has a result.</p>' : '') + '</div>';
     // Each section sits in a row with a brief explanation beside it (below it when the pane is narrow).
     function row(main, title, text) {
       return '<div class="rrow"><div class="rrow-main">' + main + '</div><aside class="rrow-note"><h3>' + esc(title) + '</h3>' + text + '</aside></div>';
@@ -2618,6 +2876,14 @@
       '<p><b>Ton:</b> 12,000 Btu/h (3.517 kW) of cooling. <b>MBH:</b> 1,000 Btu/h (0.293 kW) of heating.</p>' +
       '<p><b>Where it comes from</b> splits each peak by source at the hour the building peaks.</p>' +
       '<p>These are space loads. Add fan heat, reheat and distribution losses under <b>System allowances</b> on the left to see the load <b>at the plant</b>.</p>');
+    if (S.mix && g) h += row(mixUsesCard(res, g), 'Each use',
+      '<p>Each use\'s share of the building peak, and where its part of the load comes from.</p>' +
+      '<p>Walls, roof, windows and air leaks belong to the shared building, so they hardly change with the split; people, lighting, equipment and fresh air are what each use brings.</p>');
+    if (S.mix) {
+      h += row('<div class="card"><h2>Measures, goals and yearly energy</h2><p class="sub">Top measures, the goal finder, plant cost and yearly energy work on one use for now. ' +
+        'Choose a single building type in the setup bar to use them; for mixed use they come next.</p></div>', 'One use for now', '<p>These tools need a model of the whole mix, which is the next step.</p>');
+      return h + (S.adv ? engCard(res, g, b, ep) : '') + '</div>';
+    }
     h += row(sensitivityCard('list'), 'Top 5 measures',
       '<p>Each input moved, on its own, to the end of its realistic range that lowers the peak. Savings don\'t simply add up when combined.</p>' +
       '<p>Numbers are coloured by group: lighting, internal loads (people and equipment), HVAC (setpoints, heat recovery), ventilation & infiltration, and envelope split into conduction (insulation, glazing U, shape) and solar (SHGC, shading, orientation). Window area counts as solar for cooling and conduction for heating.</p>' +
@@ -2631,18 +2897,59 @@
     h += row(yearlyCard(), 'Yearly energy & carbon',
       '<p>A full-year EnergyPlus run on the location\'s typical-year weather.</p>' +
       '<p>Your efficiencies and carbon factors turn the heating and cooling into fuel and carbon; the tool has none built in.</p>');
-    h += '<div class="rrow"><div class="rrow-main"><details class="card eng" id="eng"' + (S.open.eng ? ' open' : '') + '><summary><h2>For engineers: detailed data</h2>' +
+    if (S.adv) h += engCard(res, g, b, ep);
+    return h + '</div>';
+  }
+  function engCard(res, g, b, ep) {
+    var h = '<div class="rrow"><div class="rrow-main"><details class="card eng" id="eng" open><summary><h2>For engineers: detailed data</h2>' +
       '<span class="sub">Design conditions, airflow, outdoor-air loads, every design day, profiles, zone sizing, defaults, the two-sided sensitivity chart, yearly end uses and downloads.</span></summary>' +
       '<div class="cond-row"><span class="cond-t">Design condition</span>' + condPicker('cooling') + condPicker('heating') + '</div>' +
       '<p class="sub">How extreme a design day the equipment is sized for. Applies to every result on this page.</p>';
     if (g) {
       h += '<div class="card"><h2>Peak load detail</h2><p class="sub">Selected condition: cooling ' + S.coolPct + '%, heating ' + S.heatPct + '%.</p>' + detailKpis(g, b) + compareTable(g, b) + '</div>';
       h += designDayCard(g, b);
-      if (ep) h += energyplusCard(res, g);
+      if (ep && !res.mixed) h += energyplusCard(res, g);
     }
-    h += sensitivityCard('tech') + annualTable() + designConditionsCard() + assumptionsCard() + '</details></div>' +
+    h += (S.mix ? '' : sensitivityCard('tech') + annualTable()) + designConditionsCard() + assumptionsCard() + '</details></div>' +
       '<aside class="rrow-note"><h3>For engineers</h3><p>The design condition (how extreme a design day to size for), airflow, ventilation loads, every design day, ' +
       'zone sizing, defaults still to be verified, and IDF and results downloads.</p></aside></div>';
+    return h;
+  }
+  function mixedNotes(res) {
+    var h = '';
+    if (res.failed) h += '<div class="note warn">Indicative estimate: the model for ' + esc(typeLabel(res.failed.type || '') || 'one use') +
+      ' here is less accurate than the ' + fmt(res.failed.limit, 0) + '% limit (95% of its tested peaks within ' + fmt(res.failed.worst, 1) + '%). Run the full simulation for design numbers.</div>';
+    return h + '<div class="note info">Instant estimate: one trained model per use, each as the whole building, weighted by share on every design day' +
+      (res.worstHoldout != null ? '. The least accurate of them was within ' + fmt(res.worstHoldout, 1) + '% on its independent test' : '') +
+      '. Run the full simulation to add the uses hour by hour in EnergyPlus.</div>';
+  }
+  // Each use's share of the peak, and its own breakdown (S.mixFilt: 'all' or a use index).
+  function mixUsesCard(res, g) {
+    var f = S.mixFilt == null ? 'all' : S.mixFilt;
+    if (f !== 'all' && !res.parts[f]) f = 'all';
+    function bar(kind) {
+      var blk = kind === 'cooling' ? g.cBlock : g.hBlock, fac = kind === 'cooling' ? g.cf : g.hf, conv = kind === 'cooling' ? capC : capH;
+      var vals = (blk && blk.uses) || [], tot = vals.reduce(function (a, v) { return a + v; }, 0) || 1, dp = kind === 'cooling' && isIP() ? 1 : 0;
+      return '<div class="mu-bar" role="img" aria-label="' + (kind === 'cooling' ? 'Cooling' : 'Heating') + ' by use: ' + res.parts.map(function (p, i) {
+        return shortLabel(p.u.type) + ' ' + fmt(conv(vals[i] * fac), dp); }).join(', ') + '">' + res.parts.map(function (p, i) {
+        var pct = vals[i] / tot * 100;
+        return '<span style="flex:' + Math.max(vals[i], 0.001) + ' 1 0;background:' + USE_COLORS[p.i % USE_COLORS.length] + '">' +
+          (pct >= 12 ? esc(shortLabel(p.u.type)) + ' ' + fmt(conv(vals[i] * fac), dp) : '') + '</span>';
+      }).join('') + '</div>';
+    }
+    var h = '<div class="card mu"><h2>Each use\'s share of the peak</h2><span class="mu-t">' + SNOW + 'Cooling, ' + uC() + '</span>' + bar('cooling') +
+      '<span class="mu-t">' + FLAME + 'Heating, ' + uH() + '</span>' + bar('heating');
+    h += '<h3>Where the peak comes from</h3><div class="seg" role="group" aria-label="Show">' + [['all', 'Whole building']].concat(res.parts.map(function (p, i) { return [i, shortLabel(p.u.type)]; })).map(function (o) {
+      var on = String(o[0]) === String(f);
+      return '<button type="button" data-mixfilt="' + o[0] + '" aria-pressed="' + on + '"' + (on ? ' class="on"' : '') + '>' + esc(o[1]) + '</button>';
+    }).join('') + '</div>';
+    var gg = g, note = 'The whole building at this split.';
+    if (f !== 'all') {
+      var p = res.parts[f]; gg = governed(p.res, p.sc);
+      note = esc(typeLabel(p.u.type)) + ' as the whole building (' + fmt(capC(gg.clg), isIP() ? 1 : 0) + ' ' + uC() + ', ' + fmt(capH(gg.htg), 0) + ' ' + uH() +
+        '); at ' + fmt(p.u.share, 1) + '% of the floor area it contributes its share of each part.';
+    }
+    h += '<p class="sub">' + note + '</p><div class="mu-wf"><div><span class="mu-t">' + SNOW + 'Cooling</span>' + whereFrom('cooling', gg) + '</div><div><span class="mu-t">' + FLAME + 'Heating</span>' + whereFrom('heating', gg) + '</div></div>';
     return h + '</div>';
   }
   function refreshRight() {
@@ -2789,6 +3096,7 @@
   }
 
   function runEnergyPlus() {
+    if (S.mix) return runEnergyPlusMix();
     S.running = true; S.runError = null; render();
     var sc = JSON.parse(JSON.stringify(S.sc)), hash = scenarioHash(sc);
     engineRun(engineInput(sc))
@@ -2801,8 +3109,29 @@
       .catch(function (e) { S.running = false; S.runError = 'EnergyPlus could not start in this browser: ' + e.message; render(); });
   }
 
+  function runEnergyPlusMix() {
+    S.running = true; S.runError = null; render();
+    var scs = S.mix.uses.map(function (u, i) { return useScenario(i); });
+    Promise.all(scs.map(function (sc) { return engineRun(engineInput(sc)); }))
+      .then(function (runs) {
+        S.running = false;
+        var bad = runs.filter(function (r) { return !r.ok; })[0];
+        if (bad) S.runError = 'EnergyPlus run failed: ' + (bad.error || 'unknown error');
+        else runs.forEach(function (r, i) { S.mixEp[scs[i].type] = {hash: scenarioHash(scs[i]), run: r}; });
+        render();
+      })
+      .catch(function (err) { S.running = false; S.runError = 'EnergyPlus could not start in this browser: ' + err.message; render(); });
+  }
+
   function onInput(e) {
     var t = e.target;
+    var shI = t.getAttribute && (t.getAttribute('data-share') || t.getAttribute('data-sharen'));
+    if (shI != null && S.mix) {
+      var shv = parseFloat(t.value);
+      if (isNaN(shv)) return;
+      S.dragging = true; setShare(+shI, shv); updateSplitDom(); S.rightOnly = true; renderView(); S.dragging = false;
+      return;
+    }
     if (t.id === 'f-inf-facade') {
       var fq = parseFloat(t.value);
       if (t.value === '' || isNaN(fq) || fq < 0) { t.classList.add('bad'); return; }
@@ -2855,6 +3184,16 @@
 
   function onChange(e) {
     var t = e.target;
+    var sk = {'s-station': 'station', 's-gfa': 'gfa', 's-floors': 'floors', 's-type': 'type'}[t.id];
+    if (sk) {
+      S.setup[sk] = t.value;
+      if (setupValid(S.setup)) { applySetup(S.setupDone ? sk : null); render(); }
+      else if (S.setupDone && (sk === 'gfa' || sk === 'floors')) { t.classList.add('bad'); }
+      else refreshTop();
+      return;
+    }
+    if (t.id === 's-add-use' && t.value && S.mix) { addUse(t.value); S.rebuild = true; render(); return; }
+    if (t.getAttribute && (t.getAttribute('data-share') || t.getAttribute('data-sharen')) && S.mix) { S.rebuild = true; render(); return; }
     var cb = t.getAttribute && t.getAttribute('data-cb');
     if (cb && cb !== 'name') {
       var cbb = S.campus.list[+t.getAttribute('data-i')], cv = parseFloat(t.value);
@@ -2884,6 +3223,11 @@
     if (!t) return;
     var sg = t.parentNode.getAttribute && t.parentNode.getAttribute('data-seg');
     if (sg) { S[sg] = t.getAttribute('data-v'); render(); return; }
+    if (t.id === 'b-split' && S.mix) { S.mix.open = !S.mix.open; refreshTop(); save(); return; }
+    if (t.getAttribute('data-use') != null && S.mix) { switchUse(+t.getAttribute('data-use')); render(); return; }
+    if (t.getAttribute('data-use-del') != null && S.mix) { removeUse(+t.getAttribute('data-use-del')); S.mixFilt = 'all'; render(); return; }
+    if (t.getAttribute('data-mixfilt') != null) { var mf = t.getAttribute('data-mixfilt'); S.mixFilt = mf === 'all' ? 'all' : +mf; S.rightOnly = true; renderView(); return; }
+    if (t.id === 'b-adv') { S.adv = !S.adv; S.rebuild = true; render(); return; }
     if (t.getAttribute('data-tab')) { S.tab = t.getAttribute('data-tab'); render(); return; }
     if (t.getAttribute('data-type')) { S.type = t.getAttribute('data-type'); S.sc = null; resetScenario(); S.ep = null; S.baseline = null; render(); return; }
     if (t.getAttribute('data-apply')) { applyChanges([{key: t.getAttribute('data-apply'), v: +t.getAttribute('data-apply-v')}]); return; }
@@ -2967,6 +3311,7 @@
     else if (t.id === 'b-cmp-clear') { S.compare = []; S.baseline = null; render(); }
     else if (t.id === 'b-cmp-all') { S.cmpAll = !S.cmpAll; render(); }
     else if (t.getAttribute('data-proj') === 'save') { download(projectName(), projectText(), 'application/json'); projectMsg('Project saved to your downloads. To continue later, choose Project, then Open a project file.', false); }
+    else if (t.id === 'b-report' && S.mix) projectMsg('The downloadable report covers one use for now. Save the project from the Project menu to keep a mixed-use building.', true);
     else if (t.id === 'b-report') { var rh = reportHtml(); if (rh) download('peak-load-report-' + S.type + '-' + S.station + '.html', rh, 'text/html'); }
     else if (t.id === 'b-dl-idf' && S.ep) download('peak-load-' + S.type + '-' + S.station + '.idf', S.ep.run.idf || '', 'text/plain');
     else if (t.id === 'b-dl-json' && S.ep) {

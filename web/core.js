@@ -506,9 +506,76 @@
     return {cooling: clg, heating: htg};
   }
 
+  // Mixed use by share of floor area. Mirrors engine/lib/mixed.py blend().
+  // parts: [{result, share}], shares adding up to 1; each result is the whole
+  // building as that use (surrogateResult or energyplusResult). For every
+  // design day:
+  //   - EnergyPlus results (all with profiles): the uses' timestep totals are
+  //     weighted and added, and the peak is the highest one-hour average, as
+  //     for a single run (engine/lib/results.py), so uses that peak at
+  //     different hours give a lower peak than their weighted sum.
+  //   - Instant estimates (block totals only): the weighted sum of the uses'
+  //     peaks on that day. governing() then takes the larger cooling day, so a
+  //     mix whose uses peak on different design days is not overstated.
+  // Other block values (sensible, latent, outdoor air, recovery, airflow) are
+  // each use's peak-hour values, weighted. dd[k].uses[i] is use i's share of
+  // the peak (W): at the building's peak hour for EnergyPlus, else its own peak.
+  var BLEND_FIELDS = ['sensible_w', 'latent_w', 'outdoor_air_w', 'heat_recovery_w', 'supply_air_m3s', 'outdoor_air_m3s', 'sum_of_zone_peaks_w'];
+  function rollingPeak(vals, n) {
+    if (vals.length < n) return {i: vals.length - 1, v: vals.reduce(function (a, b) { return a + b; }, 0) / vals.length};
+    var best = null, bi = -1, i, j, s;
+    for (i = n - 1; i < vals.length; i++) {
+      for (s = 0, j = i - n + 1; j <= i; j++) s += vals[j];
+      if (best === null || s / n > best) { best = s / n; bi = i; }
+    }
+    return {i: bi, v: best};
+  }
+  function blendResults(parts) {
+    var first = parts[0].result, dd = {}, groups = null;
+    var ep = parts.every(function (p) { return p.result.source === 'energyplus'; });
+    Object.keys(first.dd).forEach(function (k) {
+      if (!parts.every(function (p) { return p.result.dd[k] && p.result.dd[k].total_w != null; })) return;
+      var out = {key: k, kind: first.dd[k].kind}, d0 = first.dd[k];
+      BLEND_FIELDS.forEach(function (f) {
+        var v = 0, any = false;
+        parts.forEach(function (p) { var x = p.result.dd[k][f]; if (x != null) { v += p.share * x; any = true; } });
+        out[f] = any ? v : null;
+      });
+      var errs = parts.map(function (p) { return p.result.dd[k].err_pct; }).filter(function (x) { return x != null; });
+      if (errs.length) out.err_pct = Math.max.apply(null, errs);
+      var profs = parts.map(function (p) { return p.result.dd[k].profile; });
+      if (ep && profs.every(function (pr) { return pr && pr.length === profs[0].length; })) {
+        var len = profs[0].length, n = Math.max(1, Math.round(len / 24)), tot = [], t;
+        for (t = 0; t < len; t++) tot.push(parts.reduce(function (s, p, i) { return s + p.share * profs[i][t][1]; }, 0));
+        var pk = rollingPeak(tot, n), w0 = Math.max(0, pk.i - n + 1);
+        out.total_w = pk.v; out.time = profs[0][pk.i][0]; out.outdoor_db_c = d0.outdoor_db_c;
+        out.profile = tot.map(function (v, i) { return [profs[0][i][0], v]; });
+        out.uses = parts.map(function (p, i) {
+          var s = 0, j;
+          for (j = w0; j <= pk.i; j++) s += profs[i][j][1];
+          return p.share * s / (pk.i - w0 + 1);
+        });
+      } else {
+        out.total_w = parts.reduce(function (s, p) { return s + p.share * p.result.dd[k].total_w; }, 0);
+        out.uses = parts.map(function (p) { return p.share * p.result.dd[k].total_w; });
+      }
+      dd[k] = out;
+    });
+    if (parts.every(function (p) { return p.result.groups; })) {
+      groups = {cooling: {}, heating: {}};
+      parts.forEach(function (p) {
+        ['cooling', 'heating'].forEach(function (kind) {
+          var g = p.result.groups[kind] || {};
+          Object.keys(g).forEach(function (c) { groups[kind][c] = (groups[kind][c] || 0) + p.share * g[c]; });
+        });
+      });
+    }
+    return {source: ep ? 'energyplus' : 'surrogate', gfa: first.gfa, dd: dd, groups: groups, mixed: true};
+  }
+
   var api = {
     FEATURES: FEATURES, defaults: defaults, features: features, expand: expand, predict: predict, predictFeatures: predictFeatures, failedTest: failedTest, breakdown: breakdown, COMPONENTS: COMPONENTS, predictSome: predictSome, optimize: optimize,
-    surrogateResult: surrogateResult, energyplusResult: energyplusResult, governing: governing,
+    surrogateResult: surrogateResult, energyplusResult: energyplusResult, governing: governing, blendResults: blendResults,
     KW_PER_TON: KW_PER_TON, MBH_PER_KW: MBH_PER_KW, CFM_PER_M3S: CFM_PER_M3S, FT2_PER_M2: FT2_PER_M2
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

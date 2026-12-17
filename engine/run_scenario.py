@@ -195,6 +195,41 @@ def assemble_mixed(mprep, outs, run_seconds):
     }
 
 
+def run_mix(user, exe=None, version=None):
+    """Mixed use by share of floor area: each use run once as the whole building,
+    blended timestep by timestep (lib/mixed.py blend)."""
+    t0 = time.time()
+    if exe is None:
+        exe, version = find_energyplus()
+    if not exe:
+        return {'ok': False, 'error': 'EnergyPlus not found. Install EnergyPlus and set ENERGYPLUS_EXE.',
+                'code': 'no_engine'}
+    try:
+        mix = mixed.check_mix(user)
+        st, ddy, stat, shell_sc, shell_prov = build_model(mixed.mix_shell_user(user, mix))
+    except (mixed.MixedError, scenario.ScenarioError) as e:
+        return {'ok': False, 'error': str(e), 'code': 'bad_input'}
+    outs = []
+    for u in mixed.program_users(shell_sc, mix):
+        o = run(u, exe=exe, version=version)
+        if not o.get('ok'):
+            return o
+        outs.append(o)
+    b = mixed.blend(mix, outs)
+    msgs = {'warnings': sum(o['messages']['warnings'] for o in outs),
+            'severe': sum(o['messages']['severe'] for o in outs),
+            'fatal': [m for o in outs for m in o['messages']['fatal']],
+            'severe_messages': [m for o in outs for m in o['messages'].get('severe_messages', [])][:20]}
+    eng = dict(outs[0]['engine'])
+    eng['run_seconds'] = round(time.time() - t0, 2)
+    eng['runs'] = len(outs)
+    return {'ok': True, 'mode': 'mix', 'engine': eng, 'station': outs[0]['station'],
+            'scenario': shell_sc, 'provenance': shell_prov, 'model': outs[0]['model'],
+            'mix': [{'name': m['name'], 'type': m['type'], 'share': m['share'], 'scenario': o['scenario']}
+                    for m, o in zip(mix, outs)],
+            'design_days': b['design_days'], 'component_groups': b['component_groups'], 'messages': msgs}
+
+
 def run_mixed(user, exe=None, version=None):
     """Mixed-use design-day run: one EnergyPlus run per program, combined floor by floor."""
     t0 = time.time()
@@ -233,7 +268,9 @@ def main(argv):
             text, _ = idf.build(sc, ddy, stat, annual=annual)
             sys.stdout.write(text)
             return 0
-        if isinstance(user, dict) and 'stack' in user:
+        if isinstance(user, dict) and 'mix' in user:
+            out = run_mix(user)
+        elif isinstance(user, dict) and 'stack' in user:
             out = run_mixed(user)
         else:
             out = run(user, include_idf=include_idf, keep_dir=keep, annual=annual)

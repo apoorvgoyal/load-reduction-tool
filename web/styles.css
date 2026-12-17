@@ -986,3 +986,78 @@ body[data-view="compare"] > .top, body[data-view="campus"] > .top { display: non
 .ws-head .btn.base-x { flex: 0 0 auto; min-width: 44px; padding: 0 8px; font-size: 22px; line-height: 1; text-decoration: none; }
 .cmp-name-base, .cmp-name-base:hover { display: inline-block; border-color: transparent; }
 .cmp-card.cmp-base { box-shadow: inset 0 4px 0 var(--ink); }
+
+/* ── Project setup bar and program split (mixed use) ────────────────────── */
+.ws-top { flex: none; }
+.setup { background: var(--surface); border-bottom: 1px solid var(--line); padding: 10px 20px 12px; }
+.setup-intro { margin: 0 0 8px; font-size: 14px; color: var(--muted); }
+.setup-intro b { color: var(--ink); }
+.setup-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 14px; }
+.sf { display: flex; flex-direction: column; gap: 4px; font: 600 13px var(--font); color: var(--muted); min-width: 0; }
+.sf-loc, .sf-type { flex: 2 1 220px; }
+.sf-gfa { flex: 1 1 150px; }
+.sf-n { flex: 0 1 96px; }
+.sf select, .sf input { min-height: 44px; font: 500 16px var(--font); color: var(--ink); border: 1px solid var(--border-strong); border-radius: var(--radius-control); padding: 0 10px; background: var(--surface); width: 100%; box-sizing: border-box; }
+.sf .in { display: flex; border: 1px solid var(--border-strong); border-radius: var(--radius-control); overflow: hidden; background: var(--surface); }
+.sf .in input { border: 0; border-radius: 0; min-width: 0; }
+.sf input.bad { border-color: var(--bad); }
+.setup-st { min-height: 44px; display: inline-flex; align-items: center; font: 700 14px var(--font); color: var(--muted); }
+.setup-st.ok { color: var(--ok, #1F6B45); }
+.ws-locked .ws-body { opacity: .45; pointer-events: none; }
+.ws-locked .ws-head .ws-base, .ws-locked .ws-head .ws-cmp, .ws-locked #b-report, .ws-locked #b-reset { visibility: hidden; }
+.ws-locked .setup { box-shadow: inset 0 -3px 0 var(--accent); }
+.empty-results { border: 2px dashed var(--border-strong); border-radius: var(--radius-card); padding: 40px 24px; text-align: center; font-weight: 600; margin-top: 12px; }
+
+.split { background: var(--surface); border-bottom: 1px solid var(--line); padding: 10px 20px 12px; display: flex; flex-wrap: wrap; gap: 12px 28px; box-shadow: inset 0 3px 0 var(--ground); }
+.split.closed { align-items: center; gap: 10px 16px; }
+.split.closed .split-strip { flex: 1 1 240px; }
+.split-sum { font-weight: 600; font-size: 14px; }
+.split-main { flex: 3 1 520px; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.split-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.split-head h2 { margin: 0; font-size: 16px; }
+.split-head .sub { margin: 0; font-size: 13px; }
+.split-strip { display: flex; height: 12px; border-radius: 3px; overflow: hidden; }
+.split-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.split-row label { flex: 0 0 200px; font-weight: 700; font-size: 14px; }
+.split-row input[type=range] { flex: 1 1 180px; min-width: 120px; accent-color: var(--ink); height: 28px; }
+.split-row .in.pct { flex: 0 0 104px; display: flex; border: 1px solid var(--border-strong); border-radius: var(--radius-control); overflow: hidden; }
+.split-row .in.pct input { width: 100%; min-width: 0; border: 0; padding: 0 8px; min-height: 38px; font: 700 15px var(--font); text-align: right; }
+.split-area { flex: 0 0 110px; text-align: right; font-size: 14px; color: var(--muted); }
+.split-del { flex: 0 0 44px; min-height: 40px; font-size: 20px; text-decoration: none; }
+.split-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; font-size: 14px; }
+.split-foot label { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; }
+.split-foot select { min-height: 40px; font: 500 15px var(--font); }
+.split-foot .sub { margin: 0; font-size: 13px; }
+.split-side { flex: 2 1 300px; min-width: 0; background: var(--ground); border-radius: var(--radius-card); padding: 10px 14px; }
+.split-side h3 { margin: 0 0 4px; font-size: 14px; }
+.split-side .t { width: 100%; font-size: 13px; }
+.split-side .sub { margin: 6px 0 0; font-size: 12px; }
+.dot { flex: none; display: inline-block; width: 12px; height: 12px; border-radius: 3px; }
+
+.use-tabs { margin: 0 0 12px; display: flex; flex-direction: column; gap: 6px; }
+.use-tabs-t { font: 700 13px var(--font); color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.use-tabs [role=tablist] { display: flex; flex-wrap: wrap; gap: 6px; }
+.use-tabs [role=tab] { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 12px; border: 1px solid var(--border-strong); border-radius: 999px; background: var(--surface); font: 700 14px var(--font); color: var(--ink); cursor: pointer; }
+.use-tabs [role=tab].on { box-shadow: inset 0 0 0 2px var(--ink); border-color: var(--ink); }
+.use-tabs .sub { margin: 0; font-size: 13px; }
+
+.adv-switch { display: flex; align-items: center; gap: 12px; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+.adv-switch .tg { border: 0; padding: 0; min-height: 44px; background: transparent; cursor: pointer; }
+.adv-switch .tg-track { width: 44px; height: 24px; border-radius: 12px; }
+.adv-switch .tg-knob { width: 20px; height: 20px; }
+.adv-switch .tg.on .tg-knob { transform: translateX(20px); }
+.adv-switch label { display: flex; flex-direction: column; gap: 2px; font-size: 13px; color: var(--muted); cursor: pointer; }
+.adv-switch label b { font-size: 15px; color: var(--ink); }
+.adv-panel { margin-top: 14px; border: 1px dashed var(--border-strong); border-radius: var(--radius-card); padding: 12px 14px; background: var(--ground); }
+.adv-panel h2 { margin: 0 0 8px; font-size: 16px; }
+
+.mu .mu-t { display: inline-flex; align-items: center; gap: 6px; font-weight: 700; font-size: 14px; margin-top: 8px; }
+.mu-bar { display: flex; height: 30px; border-radius: 4px; overflow: hidden; margin: 6px 0; color: #fff; font: 700 13px var(--font); }
+.mu-bar span { display: flex; align-items: center; padding-left: 8px; min-width: 0; overflow: hidden; white-space: nowrap; }
+.mu h3 { margin: 14px 0 6px; font-size: 16px; }
+.mu .seg { margin-bottom: 6px; }
+.mu-wf { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px 20px; }
+@media (max-width: 900px) {
+  .setup, .split { padding-left: 12px; padding-right: 12px; }
+  .split-row label { flex-basis: 100%; }
+}

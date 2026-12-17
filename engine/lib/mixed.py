@@ -184,3 +184,88 @@ def combine(stack, runs):
                     for col, v in cols.items():
                         acc[col] = acc.get(col, 0.0) + m * v
     return {'design_days': design_days, 'components': comps if any(comps.values()) else None}
+
+
+# ── Mixed use by share of floor area ────────────────────────────────────────
+# A request with `mix` in place of `stack`:
+#     {"station": "chicago", "gfa_m2": 16000, "n_floors": 8,
+#      "mix": [{"type": "retail", "share": 0.125}, {"type": "office", "share": 0.5},
+#              {"type": "hotel", "share": 0.375, "inputs": {...}}]}
+# Each use is run once as the whole building (the shared shell with its own
+# program inputs). Per design day the runs' timestep totals are weighted by
+# share and added, and the peak is the highest one-hour average, as for one run.
+# It assumes each use is spread over every floor; `stack` places uses on floors.
+# Mirrored in web/core.js blendResults(), which the page uses.
+
+BLEND_FIELDS = ('sensible_w', 'latent_w', 'outdoor_air_w', 'heat_recovery_w', 'supply_air_m3s',
+                'outdoor_air_m3s')
+
+
+def check_mix(user):
+    """The mix, validated, as stack-like entries with a `share` (fractions adding up to 1)."""
+    mix = user.get('mix')
+    if not isinstance(mix, list) or not mix:
+        raise MixedError('mix must list at least one use with its share of the floor area')
+    types = scenario.load_archetypes()['types']
+    out, seen = [], set()
+    for i, p in enumerate(mix):
+        if not isinstance(p, dict):
+            raise MixedError('mix[%d] must be an object' % i)
+        t, s = p.get('type'), p.get('share')
+        if t not in types:
+            raise MixedError('mix[%d]: unknown building type %r' % (i, t))
+        if t in seen:
+            raise MixedError('mix[%d]: %s is listed twice' % (i, t))
+        seen.add(t)
+        if isinstance(s, bool) or not isinstance(s, (int, float)) or not 0 < s <= 1:
+            raise MixedError('mix[%d]: share must be a fraction above 0 and at most 1' % i)
+        inputs = p.get('inputs') or {}
+        if not isinstance(inputs, dict):
+            raise MixedError('mix[%d]: inputs must be an object' % i)
+        bad = [k for k in inputs if k not in PROGRAM_FIELDS]
+        if bad:
+            raise MixedError('mix[%d]: %s set by the shell, not by a use' % (i, ', '.join(sorted(bad))))
+        out.append({'type': t, 'share': float(s), 'inputs': inputs,
+                    'name': str(p.get('name') or types[t].get('label', t))[:60]})
+    total = sum(p['share'] for p in out)
+    if abs(total - 1) > 1e-6:
+        raise MixedError('shares add up to %.4f; they must add up to 1' % total)
+    return out
+
+
+def mix_shell_user(user, mix):
+    u = {k: v for k, v in user.items() if k not in ('mix',) + PROGRAM_FIELDS}
+    u['type'] = mix[0]['type']
+    return u
+
+
+def blend(mix, runs):
+    """Building results from whole-building runs of each use (same order as mix)."""
+    first = runs[0]
+    design_days = {}
+    for key, d0 in first['design_days'].items():
+        profs = [r['design_days'][key]['profile'] for r in runs]
+        if any(len(p) != len(profs[0]) for p in profs):
+            raise MixedError('use runs report different timesteps for %s' % key)
+        n = max(1, int(round(len(profs[0]) / 24.0)))
+        tot = [sum(m['share'] * p[t][1] for m, p in zip(mix, profs)) for t in range(len(profs[0]))]
+        ipk, peak = _rolling(tot, n)
+        win = range(max(0, ipk - n + 1), ipk + 1)
+        block = {'total_w': peak, 'time': profs[0][ipk][0]}
+        for f in BLEND_FIELDS:
+            vals = [r['design_days'][key]['block'].get(f) for r in runs]
+            block[f] = None if all(v is None for v in vals) else sum(
+                m['share'] * v for m, v in zip(mix, vals) if v is not None)
+        uses = [m['share'] * sum(p[t][1] for t in win) / len(win) for m, p in zip(mix, profs)]
+        design_days[key] = {'key': key, 'kind': d0['kind'], 'block': block,
+                            'uses': [{'name': m['name'], 'type': m['type'], 'share': m['share'], 'at_peak_w': u}
+                                     for m, u in zip(mix, uses)],
+                            'profile': [[profs[0][t][0], v] for t, v in enumerate(tot)]}
+    groups = None
+    if all(r.get('component_groups') for r in runs):
+        groups = {'cooling': {}, 'heating': {}}
+        for m, r in zip(mix, runs):
+            for kind in ('cooling', 'heating'):
+                for c, v in (r['component_groups'].get(kind) or {}).items():
+                    groups[kind][c] = groups[kind].get(c, 0.0) + m['share'] * v
+    return {'design_days': design_days, 'component_groups': groups}
