@@ -2156,7 +2156,7 @@
     return {t: n ? n + (n === 1 ? ' change' : ' changes') : 'Typical', ch: n > 0};
   }
   function leftPane() {
-    var open = S.openSec || 'envelope';
+    var open = S.openSec || '';
     var h = '<div class="lp"><h1 class="lp-title">Describe your building</h1><p class="lp-sub">Typical values are filled in. Change anything — results on the right update instantly.</p>' +
       '<p class="todo-note">Presets are steps from Typical (most are 20% below or above); each says which. Use Custom for an exact value.</p>';
     if (S.mix) {
@@ -2777,8 +2777,7 @@
         '<div class="ac-right"><div class="ac-rt">Where it comes from</div><p class="sub">Appears with the result.</p></div></article>';
     }
     var w = cool ? g.clg : g.htg, v = cool ? capC(w) : capH(w), dp = cool && isIP() ? 1 : 0, unit = cool ? uC() : uH();
-    h += '<div class="ac-num">' + fmt(v, dp) + '<span>' + unit + '</span></div><p class="ac-when">' + esc(peakPhrase(cool ? g.cKey : g.hKey, cool ? g.time : g.hTime)) + '</p>' +
-      (cool ? '' : gainsLine(g));
+    h += '<div class="ac-num">' + fmt(v, dp) + '<span>' + unit + '</span></div><p class="ac-when">' + esc(peakPhrase(cool ? g.cKey : g.hKey, cool ? g.time : g.hTime)) + '</p>';
     if (ref) {
       var rv = cool ? capC(ref.clg) : capH(ref.htg), d = v - rv, c0 = plantCost(kind, cool ? ref.clg : ref.htg), c1 = plantCost(kind, w);
       var dc = c0 != null && c1 != null ? c1 - c0 : null;
@@ -2789,7 +2788,7 @@
     h += plantLine(kind, g, S.sc);
     var c = plantCost(kind, w);
     h += '<p class="ac-cost">Equipment cost: ' + (c != null ? '<b>$' + fmt(c, 0) + '</b>' : '<span>add a rate on the left</span>') + '</p></div>';
-    return h + '<div class="ac-right"><div class="ac-rt">Where it comes from</div>' + whereFrom(kind, g) + '</div></article>';
+    return h + '<div class="ac-right"><div class="ac-rt">Where it comes from</div>' + whereFrom(kind, g) + '</div>' + (cool ? '' : gainsLine(g)) + '</article>';
   }
   // Design condition per load: how extreme a design day to size for.
   function condPicker(kind) {
@@ -3276,7 +3275,7 @@
     }
     if (t.getAttribute('data-acc')) {
       var id = t.getAttribute('data-acc');
-      S.openSec = (S.openSec || 'envelope') === id ? '' : id;
+      S.openSec = S.openSec === id ? '' : id;
       [].forEach.call(document.querySelectorAll('.acc-sec'), function (sec) {
         var on = sec.id === 'sec-' + S.openSec;
         sec.classList.toggle('open', on);
