@@ -2745,6 +2745,29 @@
     var st = stationById(S.station), r = key && st && st.design_days && st.design_days[key];
     return r && r.month ? ' on ' + r.day + ' ' + MONTHS[r.month - 1] : '';
   }
+  // Heat given off inside at full use (W): people at their activity level
+  // (total heat, sensible + latent), lighting and equipment, from the inputs.
+  // For mixed use, each use's figures weighted by its share. The heating
+  // design day leaves these out (engine/lib/idf.py), so they are shown beside it.
+  function internalGains() {
+    function one(sc) {
+      var a = sc.gfa_m2;
+      return {people: sc.m2_per_person > 0 ? a / sc.m2_per_person * sc.activity_w_per_person : 0, light: a * sc.lpd_w_m2, equip: a * sc.epd_w_m2};
+    }
+    if (!S.mix) return one(S.sc);
+    syncActive();
+    var t = {people: 0, light: 0, equip: 0};
+    S.mix.uses.forEach(function (u, i) { var x = one(useScenario(i)); ['people', 'light', 'equip'].forEach(function (k) { t[k] += x[k] * u.share / 100; }); });
+    return t;
+  }
+  function gainsLine(g) {
+    var ig = internalGains(), tot = ig.people + ig.light + ig.equip;
+    if (!(tot > 0) || !g || !(g.htg > 0)) return '';
+    var r = tot / g.htg;
+    return '<p class="ac-gains"><b>Not counted:</b> people, lighting and equipment give off about <b>' + fmt(capH(tot), 0) + ' ' + uH() +
+      '</b> at full use (people ' + fmt(capH(ig.people), 0) + ', lighting ' + fmt(capH(ig.light), 0) + ', equipment ' + fmt(capH(ig.equip), 0) + '), ' +
+      (r >= 1 ? 'more than this peak' : fmt(r * 100, 0) + '% of it') + '. The heating design day leaves them out, as is standard: they can\'t be counted on at night or when empty.</p>';
+  }
   function answerCardV3(kind, g, ref, refName) {
     var cool = kind === 'cooling', cls = cool ? 'cool' : 'heat';
     var h = '<article class="acard ' + cls + (g ? '' : ' grey') + '"><div class="ac-left"><div class="ac-label">' + (cool ? SNOW : FLAME) +
@@ -2754,7 +2777,8 @@
         '<div class="ac-right"><div class="ac-rt">Where it comes from</div><p class="sub">Appears with the result.</p></div></article>';
     }
     var w = cool ? g.clg : g.htg, v = cool ? capC(w) : capH(w), dp = cool && isIP() ? 1 : 0, unit = cool ? uC() : uH();
-    h += '<div class="ac-num">' + fmt(v, dp) + '<span>' + unit + '</span></div><p class="ac-when">' + esc(peakPhrase(cool ? g.cKey : g.hKey, cool ? g.time : g.hTime)) + '</p>';
+    h += '<div class="ac-num">' + fmt(v, dp) + '<span>' + unit + '</span></div><p class="ac-when">' + esc(peakPhrase(cool ? g.cKey : g.hKey, cool ? g.time : g.hTime)) + '</p>' +
+      (cool ? '' : gainsLine(g));
     if (ref) {
       var rv = cool ? capC(ref.clg) : capH(ref.htg), d = v - rv, c0 = plantCost(kind, cool ? ref.clg : ref.htg), c1 = plantCost(kind, w);
       var dc = c0 != null && c1 != null ? c1 - c0 : null;
