@@ -633,7 +633,7 @@
         projectMsg(e instanceof SyntaxError ? 'This is not a Peak Load Tool project file.' : e.message, true); return;
       }
       // Clear everything tied to the previous project before loading.
-      S.ep = null; S.epSens = null; S.epSensRunning = null; S.epSensError = null; S.runError = null; S.annualError = null;
+      S.ep = null; S.epSens = null; S.epSensRunning = null; S.epSensError = null; S.epMix = null; S.epMixRunning = null; S.epMixError = null; S.runError = null; S.annualError = null;
       S.custom = {}; S.rebuild = true; S.opt.result = null; S.campus.error = null;
       applyState(st);
       setupFromState(); S.setupDone = true;
@@ -1250,9 +1250,202 @@
     return h + '</div>' + sweepBtn + close;
   }
 
+  // ── Mixed use: top measures ─────────────────────────────────────────────
+  // Whole-building (shell) inputs move every use together, within the range
+  // every use's model was trained on (the overlap of their ranges); a use's
+  // program inputs move that use only, within its own range. The peak is the
+  // blend the result card shows: each use's load weighted by share and added
+  // per design day (hour by hour for EnergyPlus runs), then the governing day.
+  function isProgKey(k) { return k === 'oa_multiplier' || PROGRAM_FIELDS.indexOf(k) >= 0; }
+  function mixParts() {
+    syncActive();
+    return S.mix.uses.map(function (u, i) { return {u: u, i: i, sc: useScenario(i), def: typeDefaults(u.type).scenario}; });
+  }
+  function mixCandidates(parts) {
+    var shell = {}, prog = [], out = [];
+    parts.forEach(function (p) {
+      sweepRanges(p.sc, p.def).forEach(function (r) {
+        if (isProgKey(r.key)) { if (p.u.share > 0) prog.push({id: p.u.type + '|' + r.key, key: r.key, use: p.i, lo: r.lo, hi: r.hi}); return; }
+        var x = shell[r.key];
+        if (!x) shell[r.key] = {lo: r.lo, hi: r.hi, n: 1};
+        else { x.lo = Math.max(x.lo, r.lo); x.hi = Math.min(x.hi, r.hi); x.n++; }
+      });
+    });
+    Object.keys(shell).forEach(function (k) {
+      var x = shell[k];
+      if (x.n === parts.length && x.hi > x.lo) out.push({id: k, key: k, use: null, lo: x.lo, hi: x.hi});
+    });
+    return out.concat(prog);
+  }
+  // The scenario of use j with candidate c at value v (unchanged if c is another use's).
+  function mixCandScenario(p, c, v) { return c.use === null || c.use === p.i ? sweepScenario(p.sc, p.def, c.key, v) : p.sc; }
+  function mixHash(parts) { return parts.map(function (p) { return scenarioHash(p.sc); }).join(','); }
+  function measureLabel(id) {
+    var b = id.split('|');
+    return b.length === 2 ? shortLabel(b[0]) + ': ' + (SWEEP_LABELS[b[1]] || b[1]) : (SWEEP_LABELS[id] || id);
+  }
+  // Blended governing peak (W) from one result per use.
+  function mixGov(parts, results, heating) {
+    var r = C.blendResults(parts.map(function (p, j) { return {result: results[j], share: p.u.share / 100}; })), t = {};
+    Object.keys(r.dd).forEach(function (k) { t[k] = r.dd[k].total_w; });
+    return govFromTotals(t, heating);
+  }
+
+  function mixSensitivityCard() {
+    var heating = S.tzLoad === 'heating', sc0 = S.sc, engineOn = S.engine && S.engine.available;
+    var head = '<section class="card r-card" id="ranked"><div class="r-head"><h2>Top 5 measures to reduce peak load</h2>' +
+      seg('tzLoad', [['cooling', 'Cooling'], ['heating', 'Heating']], S.tzLoad).replace('class="seg"', 'class="seg dark"') + '</div>', close = '</section>';
+    if (mixEmpty()) return head + '<p class="sub">Add the uses above to see the measures.</p>' + close;
+    var parts = mixParts(), cands = mixCandidates(parts), hash = mixHash(parts);
+    var unit = heating ? uH() : uC(), dp = heating || !isIP() ? 0 : 1;
+    var conv = heating ? sc0.gfa_m2 / 1000 * (isIP() ? C.MBH_PER_KW : 1) * sc0.heating_sizing_factor
+      : sc0.gfa_m2 / 1000 / (isIP() ? C.KW_PER_TON : 1) * sc0.cooling_sizing_factor;
+    var ep = S.epMix && S.epMix.hash === hash && S.epMix.done ? S.epMix : null;
+    var rows = [], notes = '', source = '', basePeak = null, why = '';
+    if (ep) {
+      var b0 = mixGov(parts, ep.base, heating);
+      basePeak = b0 / sc0.gfa_m2 * conv;
+      cands.forEach(function (c) {
+        var x = ep.runs[c.id];
+        if (!x || !x.lo || !x.hi) return;
+        var at = function (side) { return (mixGov(parts, parts.map(function (p, j) { return x[side][j] || ep.base[j]; }), heating) - b0) / sc0.gfa_m2 * conv; };
+        rows.push({c: c, dl: at('lo'), dh: at('hi')});
+      });
+      source = '<span class="badge ep">EnergyPlus sweep</span>';
+    } else {
+      var models = parts.map(function (p) { var k = modelKeyFor(p.u.type, S.station); return {key: k, m: k && SUR[k]}; });
+      var loading = models.filter(function (x) { return !x.m && x.key && SUR_INDEX[x.key]; });
+      if (loading.length) { loading.forEach(function (x) { loadModel(x.key); }); return head + '<p class="sub">Loading the trained models…</p>' + close; }
+      var missing = parts.filter(function (p, j) { return !models[j].m; });
+      var fixed = parts.filter(function (p, j) { var r = models[j].m && C.surrogateResult(models[j].m, p.sc); return r && (r.incompatible || r.fixedDiffs.length); });
+      if (missing.length) why = 'There is no trained model for ' + missing.map(function (p) { return shortLabel(p.u.type); }).join(', ') + ' at this station.';
+      else if (fixed.length) why = 'You have changed inputs the trained model of ' + fixed.map(function (p) { return shortLabel(p.u.type); }).join(', ') + ' held fixed.';
+      if (!why) {
+        var outs = heating ? ['htg_' + S.heatPct + '|total_w_m2'] : ['clg_db_' + S.coolPct + '|total_w_m2', 'clg_dp_' + S.coolPct + '|total_w_m2'];
+        outs = outs.filter(function (k) { return models.every(function (x) { return x.m.outputs[k]; }); });
+        if (!outs.length) why = 'The trained models do not cover this design day.';
+        else {
+          var basePer = parts.map(function (p, j) { return C.predict(models[j].m, p.sc).perM2; });
+          var peakOf = function (per) {
+            return Math.max.apply(null, outs.map(function (k) { return per.reduce(function (s, x, j) { return s + parts[j].u.share / 100 * x[k]; }, 0); }));
+          };
+          var base = peakOf(basePer);
+          basePeak = base * conv;
+          cands.forEach(function (c) {
+            var at = function (v) {
+              var per = parts.map(function (p, j) { return c.use === null || c.use === j ? C.predict(models[j].m, mixCandScenario(p, c, v)).perM2 : basePer[j]; });
+              return (peakOf(per) - base) * conv;
+            };
+            rows.push({c: c, dl: at(c.lo), dh: at(c.hi)});
+          });
+          var failed = parts.filter(function (p, j) { return C.failedTest(models[j].m, p.u.type, p.sc); });
+          if (failed.length) notes += '<div class="note warn">The model for ' + failed.map(function (p) { return shortLabel(p.u.type); }).join(', ') +
+            ' missed the accuracy limit at this station, so these figures are indicative: the direction and ranking are a guide, the sizes are not. Run the exact sweep below for EnergyPlus figures.</div>';
+          source = '<span class="badge sur">' + (failed.length ? 'Indicative estimate' : 'Instant estimate') + '</span>';
+        }
+      }
+    }
+    // The exact sweep: one run per use for the base (reused from Run full
+    // simulation when it matches), a whole-building input re-runs every use,
+    // a use's input re-runs that use only.
+    var nRuns = mixSweepJobs(parts, cands).length;
+    var btn = '<div class="actions"><button class="btn secondary" type="button" id="b-epmix"' + (engineOn && !S.epMixRunning ? '' : ' disabled') + '>' +
+      (S.epMixRunning ? 'Running EnergyPlus sweep… ' + S.epMixRunning.done + ' of ' + S.epMixRunning.total :
+        (ep ? 'Re-run exact sweep' : 'Run exact sweep in EnergyPlus (' + nRuns + ' runs)')) + '</button></div>' +
+      (S.epMixError ? '<div class="note bad">' + esc(S.epMixError) + '</div>' : '') +
+      (!engineOn ? '<p class="sub" style="margin-top:6px">' + esc((S.engine && S.engine.reason) || 'EnergyPlus cannot run in this browser.') + '</p>' : '');
+    if (why) return head + '<p class="sub">' + esc(why) + ' No instant estimate for the mix; run the exact sweep to get the measures from EnergyPlus.</p>' + btn + close;
+    var small = heating ? 0.5 : 0.05, load = heating ? 'heating' : 'cooling', opps = [];
+    rows.forEach(function (r) {
+      var best = r.dl <= r.dh ? {v: r.c.lo, d: r.dl} : {v: r.c.hi, d: r.dh};
+      if (best.d < -small) opps.push({c: r.c, v: best.v, d: best.d});
+    });
+    opps.sort(function (a, b) { return a.d - b.d; });
+    var hiddenNow = opps.filter(function (o) { return S.hiddenMeasures[o.c.id]; });
+    opps = opps.filter(function (o) { return !S.hiddenMeasures[o.c.id]; }).slice(0, 5);
+    var hl = head + '<p class="sub">' + source + ' Each change tried on its own, with everything else as you set it. ' +
+      '<b>Apply</b> sets it on the left.</p>' + notes;
+    if (!opps.length) {
+      hl += '<div class="empty-state">' + (hiddenNow.length ? 'No measures left: the rest are removed. <button type="button" class="linklike" id="b-show-measures">Show all</button>' :
+        'Nothing left to improve: every input is already at the end of its realistic range that lowers this peak.') + '</div>';
+      return hl + btn + close;
+    }
+    var omx = -opps[0].d;
+    hl += measureLegend() + '<ol class="ranked">';
+    opps.forEach(function (o, i) {
+      var c = o.c, p = c.use === null ? parts[0] : parts[c.use], pc = basePeak ? -o.d / basePeak * 100 : null;
+      var mg = measureGroup(c.key, heating), mgName = MEASURE_GROUPS.filter(function (g) { return g[0] === mg; })[0][1];
+      var who = c.use === null ? '<span class="tag">whole building</span> ' : '<span class="tag mu-tag"><i class="dot" style="background:' +
+        USE_COLORS[c.use % USE_COLORS.length] + '"></i>' + esc(shortLabel(p.u.type)) + '</span> ';
+      hl += '<li><span class="rk mg-' + mg + '" title="' + esc(mgName) + '"><span class="sr">' + esc(mgName) + ', </span>' + (i + 1) + '</span><div class="rk-text"><b>' +
+        who + plainAction(c.key, o.v, heating, p.sc, p.def) + '</b>' +
+        '<span class="rk-hint">' + esc(measureLabel(c.id)) + ': ' + sweepValue(c.key, leverValueNow(c.key, p.sc, p.def)) + ' → ' + sweepValue(c.key, o.v) + '</span></div>' +
+        '<div class="rk-bar"><span class="' + load + '" style="width:' + (-o.d / omx * 100) + '%"></span></div>' +
+        '<div class="rk-val"><b>' + (pc != null ? '−' + fmt(pc, 0) + '%' : '') + '</b><span>−' + fmt(-o.d, dp) + ' ' + unit + '</span></div>' +
+        '<div class="rk-act"><button type="button" class="btn secondary sm" data-apply="' + c.key + '" data-apply-v="' + o.v + '"' +
+        (c.use === null ? '' : ' data-apply-use="' + c.use + '"') + '>Apply</button>' +
+        '<button type="button" class="rk-x" data-hide-measure="' + esc(c.id) + '" title="Remove from the list (can\'t change this)" aria-label="Remove ' +
+        esc(measureLabel(c.id)) + ' from the list">×</button></div></li>';
+    });
+    var hidKeys = Object.keys(S.hiddenMeasures).filter(function (k) { return S.hiddenMeasures[k]; });
+    var hidLine = hidKeys.length ? '<p class="rk-hidden">Removed: ' + hidKeys.map(function (k) { return esc(measureLabel(k)); }).join(', ') +
+      ' · <button type="button" class="linklike" id="b-show-measures">Show all</button></p>' : '';
+    return hl + '</ol>' + hidLine + (heating ? '<p class="sub">No sun and nobody inside on the coldest morning, so people, lighting, equipment and sun ' +
+      'cannot lower the heating peak.</p>' : '') + btn + close;
+  }
+
+  function mixSweepJobs(parts, cands) {
+    var jobs = [];
+    parts.forEach(function (p, j) {
+      var e = S.mixEp[p.u.type];
+      if (!(e && e.hash === scenarioHash(p.sc))) jobs.push({id: null, j: j, sc: p.sc});
+    });
+    cands.forEach(function (c) {
+      ['lo', 'hi'].forEach(function (side) {
+        parts.forEach(function (p, j) {
+          if (c.use === null || c.use === j) jobs.push({id: c.id, side: side, j: j, sc: mixCandScenario(p, c, c[side])});
+        });
+      });
+    });
+    return jobs;
+  }
+  function runEpSweepMix() {
+    var parts = mixParts(), cands = mixCandidates(parts), jobs = mixSweepJobs(parts, cands);
+    var out = {hash: mixHash(parts), base: parts.map(function (p) {
+      var e = S.mixEp[p.u.type];
+      return e && e.hash === scenarioHash(p.sc) ? C.energyplusResult(e.run) : null;
+    }), runs: {}, done: false};
+    var next = 0, active = 0, failed = null;
+    S.epMix = out; S.epMixError = null; S.epMixRunning = {done: 0, total: jobs.length}; render();
+    function launch() {
+      while (active < window.EPBrowser.maxParallel && next < jobs.length && !failed) {
+        (function (job) {
+          active++;
+          engineRun(engineInput(job.sc)).then(function (run) {
+            active--;
+            if (!run.ok) failed = run.error || 'EnergyPlus run failed';
+            else {
+              var r = C.energyplusResult(run);
+              if (job.id === null) { out.base[job.j] = r; S.mixEp[job.sc.type] = {hash: scenarioHash(job.sc), run: run}; }
+              else ((out.runs[job.id] = out.runs[job.id] || {})[job.side] = out.runs[job.id][job.side] || {})[job.j] = r;
+            }
+            S.epMixRunning.done++; finish();
+          }).catch(function (e) { active--; failed = 'EnergyPlus could not start in this browser: ' + e.message; finish(); });
+        })(jobs[next++]);
+      }
+    }
+    function finish() {
+      if (failed && active === 0) { S.epMixRunning = null; S.epMixError = 'Sweep stopped: ' + failed; S.epMix = null; render(); return; }
+      if (next >= jobs.length && active === 0) { out.done = true; S.epMixRunning = null; render(); return; }
+      render(); launch();
+    }
+    launch();
+  }
+
   // One sweep result as something a design team can act on.
-  function plainAction(key, v, heating) {
-    var now = leverValueNow(key), up = v > now, sv = sweepValue(key, v);
+  function plainAction(key, v, heating, sc, def) {
+    def = def || S.defaults;
+    var now = leverValueNow(key, sc, def), up = v > now, sv = sweepValue(key, v);
     var A = {
       wwr: up ? 'Increase window area to ' + sv + ' of the wall' : 'Reduce window area to ' + sv + ' of the wall',
       shgc: up ? 'Use higher solar-gain glass (SHGC ' + sv + ')' : 'Use lower solar-gain glass (SHGC ' + sv + ')',
@@ -1264,7 +1457,7 @@
       epd_w_m2: up ? 'Raise equipment power to ' + sv : 'Lower equipment power to ' + sv + ' <span class="tag">depends on use</span>',
       m2_per_person: up ? 'Fewer people: ' + sv + ' <span class="tag">depends on use</span>' : 'More people: ' + sv,
       oa_multiplier: up ? 'Increase outdoor air to ' + sv : 'Reduce outdoor air to ' + sv + (v < 1 ? ' <span class="tag">below code rate</span>' : ''),
-      oa_ach: up ? 'Increase outdoor air to ' + sv : 'Reduce outdoor air to ' + sv + (v < S.defaults.oa_ach ? ' <span class="tag">below the type default</span>' : ''),
+      oa_ach: up ? 'Increase outdoor air to ' + sv : 'Reduce outdoor air to ' + sv + (v < def.oa_ach ? ' <span class="tag">below the type default</span>' : ''),
       erv_sensible_eff: up ? 'Add heat recovery (sensible, ' + sv + ' effective)' : 'Less heat recovery (' + sv + ')',
       erv_latent_eff: up ? 'Add heat and moisture recovery (latent, ' + sv + ' effective)' : 'Less moisture recovery (' + sv + ')',
       infiltration_ach: up ? 'Leakier envelope (' + sv + ')' : 'Tighter, less leaky envelope (' + sv + ')',
@@ -1327,8 +1520,8 @@
   // Searches the trained model for lever settings that cut the selected peaks
   // by the user's target (web/core.js optimize). Ranges default to the trained
   // design space and can only be narrowed, so every option stays inside it.
-  function leverValueNow(key) {
-    var sc = S.sc, def = S.defaults;
+  function leverValueNow(key, sc, def) {
+    sc = sc || S.sc; def = def || S.defaults;
     if (key === 'oa_multiplier') {
       if (def.oa_per_person_ls > 0) return sc.oa_per_person_ls / def.oa_per_person_ls;
       if (def.oa_per_area_ls_m2 > 0) return sc.oa_per_area_ls_m2 / def.oa_per_area_ls_m2;
@@ -2913,8 +3106,12 @@
       '<p>Each use\'s share of the building peak, and where its part of the load comes from.</p>' +
       '<p>Walls, roof, windows and air leaks belong to the shared building, so they hardly change with the split; people, lighting, equipment and fresh air are what each use brings.</p>');
     if (S.mix) {
-      h += row('<div class="card"><h2>Measures, goals and yearly energy</h2><p class="sub">Top measures, the goal finder, plant cost and yearly energy work on one use for now. ' +
-        'Choose a single building type in the setup bar to use them; for mixed use they come next.</p></div>', 'One use for now', '<p>These tools need a model of the whole mix, which is the next step.</p>');
+      h += row(mixSensitivityCard(), 'Top 5 measures',
+        '<p>Each input moved, on its own, to the end of its realistic range that lowers the building\'s peak, with every use\'s load added up as in the result above.</p>' +
+        '<p><b>Whole building</b> inputs (walls, windows, shape, air leaks) change every use. Inputs that belong to a use (people, lighting, equipment, setpoints, fresh air, heat recovery) change that use only and carry its name.</p>' +
+        '<p>Savings don\'t simply add up when combined. <b>Apply</b> sets the change on the left, on that use\'s tab.</p>');
+      h += row('<div class="card"><h2>Goals and yearly energy</h2><p class="sub">The goal finder, plant cost and yearly energy work on one use for now. ' +
+        'Choose a single building type in the setup bar to use them.</p></div>', 'One use for now', '<p>These tools need a model of the whole mix, which is the next step.</p>');
       return h + (S.adv ? engCard(res, g, b, ep) : '') + '</div>';
     }
     h += row(sensitivityCard('list'), 'Top 5 measures',
@@ -3263,6 +3460,7 @@
     if (t.id === 'b-adv') { S.adv = !S.adv; S.rebuild = true; render(); return; }
     if (t.getAttribute('data-tab')) { S.tab = t.getAttribute('data-tab'); render(); return; }
     if (t.getAttribute('data-type')) { S.type = t.getAttribute('data-type'); S.sc = null; resetScenario(); S.ep = null; S.baseline = null; render(); return; }
+    if (t.getAttribute('data-apply-use') && S.mix) switchUse(+t.getAttribute('data-apply-use'));
     if (t.getAttribute('data-apply')) { applyChanges([{key: t.getAttribute('data-apply'), v: +t.getAttribute('data-apply-v')}]); return; }
     if (t.getAttribute('data-pk')) {
       var pk = t.getAttribute('data-pk'), pv = +t.getAttribute('data-pv');
@@ -3303,6 +3501,7 @@
     else if (t.id === 'b-run') runEnergyPlus();
     else if (t.id === 'b-annual') runAnnual();
     else if (t.id === 'b-epsens') runEpSweep();
+    else if (t.id === 'b-epmix') runEpSweepMix();
     else if (t.id === 'b-opt') { t.disabled = true; t.textContent = 'Searching…'; setTimeout(function () { runOptimizer(); render(); }, 20); }
     else if (t.getAttribute('data-opt-apply')) {
       var vals = S.opt.picks[t.getAttribute('data-opt-apply')];
