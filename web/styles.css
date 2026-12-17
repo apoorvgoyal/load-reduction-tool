@@ -1061,3 +1061,9 @@ body[data-view="compare"] > .top, body[data-view="campus"] > .top { display: non
   .setup, .split { padding-left: 12px; padding-right: 12px; }
   .split-row label { flex-basis: 100%; }
 }
+.split-empty { margin: 4px 0; padding: 12px 14px; border: 2px dashed var(--border-strong); border-radius: var(--radius-card); font-size: 14px; }
+.split.empty .split-main { flex-basis: 100%; }
+.split.empty .split-foot select { border: 2px solid var(--ink); }
+.split-one { margin: 0; font-size: 13px; }
+.ac-gains { margin: 0; font-size: 13px; line-height: 1.45; color: var(--muted); background: var(--ground); border-radius: var(--radius-control); padding: 6px 8px; }
+.ac-gains b { color: var(--ink); }
