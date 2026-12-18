@@ -1068,6 +1068,7 @@ body[data-view="compare"] > .top, body[data-view="campus"] > .top { display: non
 .ac-gains { flex: 1 1 100%; margin: 0; font-size: 13px; line-height: 1.45; color: var(--muted); background: var(--ground); border-radius: var(--radius-control); padding: 6px 8px; }
 .ac-gains b { color: var(--ink); }
 /* Mixed use: which use a measure changes, ahead of the action */
-.rk-text b > .tag:first-child { margin: 0 6px 0 0; vertical-align: 1px; }
-.rk-text .mu-tag { display: inline-flex; align-items: center; gap: 4px; color: var(--ink); }
-.rk-text .mu-tag .dot { width: 7px; height: 7px; }
+.checklist b > .tag:first-child { font-size: 11px; font-weight: 700; color: var(--muted); background: var(--grey); border-radius: 4px; padding: 0 5px; }
+.rk-text b > .tag:first-child, .checklist b > .tag:first-child { margin: 0 6px 0 0; vertical-align: 1px; }
+.rk-text .mu-tag, .checklist .mu-tag { display: inline-flex; align-items: center; gap: 4px; color: var(--ink); }
+.rk-text .mu-tag .dot, .checklist .mu-tag .dot { width: 7px; height: 7px; }

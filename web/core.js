@@ -451,6 +451,10 @@
         .concat(g.s <= 0 ? [g] : [])
         .map(function (p) { return shrink(p); }).sort(function (a, c) { return change(a.vals) - change(c.vals); })[0];
       out.smallest = tidy(smallest);
+      // The fewest-changes search only combines the levers with the most reach
+      // on their own; a plan found another way that meets the target with fewer
+      // changes is the fewest-changes plan.
+      if (out.smallest && out.smallest.s <= 0 && (!fewest || moved(out.smallest.vals).length < moved(fewest.vals).length)) fewest = out.smallest;
       out.fewest = fewest;
       out.byCount.forEach(function (c) { if (fewest && c.pt.s <= 0 && moved(c.pt.vals).length >= moved(fewest.vals).length) { c.pt = fewest; c.best = fewest.r; } });
       if (levers.some(function (l) { return l.cost; })) {
