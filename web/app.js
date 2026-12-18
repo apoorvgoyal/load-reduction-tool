@@ -1275,10 +1275,11 @@
     syncActive();
     return S.mix.uses.map(function (u, i) { return {u: u, i: i, sc: useScenario(i), def: typeDefaults(u.type).scenario}; });
   }
-  function mixCandidates(parts) {
+  function mixCandidates(parts, ranges) {
+    ranges = ranges || measureRanges;
     var shell = {}, prog = [], out = [];
     parts.forEach(function (p) {
-      measureRanges(p.sc, p.def).forEach(function (r) {
+      ranges(p.sc, p.def).forEach(function (r) {
         if (isProgKey(r.key)) { if (p.u.share > 0) prog.push({id: p.u.type + '|' + r.key, key: r.key, use: p.i, lo: r.lo, hi: r.hi}); return; }
         var x = shell[r.key];
         if (!x) shell[r.key] = {lo: r.lo, hi: r.hi, n: 1};
@@ -1551,9 +1552,9 @@
   // Design choice, not a code value: options keep at least a quarter of the
   // wall glazed (daylight and views). Editable in the optimizer's lever table.
   var OPT_WWR_MIN = 0.25;
-  function codeFloor(key) {
+  function codeFloor(key, def) {
     if (key === 'oa_multiplier') return 1;
-    if (key === 'oa_ach') return S.defaults.oa_ach;
+    if (key === 'oa_ach') return (def || S.defaults).oa_ach;
     if (key === 'wwr') return OPT_WWR_MIN;
     return null;
   }
@@ -1583,41 +1584,99 @@
     return isIP() && u ? +(x / u.k).toFixed(2) : x;
   }
 
+  // Levers: one building's inputs, or for mixed use the whole-building inputs
+  // (every use moves together) plus each use's own ("type|key", as in Top
+  // measures). Each carries the real input (real), its use (null = all) and
+  // that use's scenario and defaults.
   function optLevers() {
-    var o = S.opt;
-    return sweepRanges(S.sc, S.defaults).map(function (r) {
-      var cfg = o.levers[r.key] || {}, v0 = leverValueNow(r.key), floor = codeFloor(r.key);
+    var o = S.opt, src;
+    if (S.mix) {
+      var parts = mixEmpty() ? [] : mixParts();
+      src = parts.length ? mixCandidates(parts, sweepRanges).map(function (c) {
+        var p = c.use === null ? parts[0] : parts[c.use];
+        return {key: c.id, real: c.key, use: c.use, sc: p.sc, def: p.def, lo: c.lo, hi: c.hi};
+      }) : [];
+    } else {
+      src = sweepRanges(S.sc, S.defaults).map(function (r) { return {key: r.key, real: r.key, use: null, sc: S.sc, def: S.defaults, lo: r.lo, hi: r.hi}; });
+    }
+    return src.map(function (r) {
+      var cfg = o.levers[r.key] || {}, v0 = leverValueNow(r.real, r.sc, r.def), floor = codeFloor(r.real, r.def);
       var lo = cfg.lo !== undefined && cfg.lo !== '' ? Math.max(r.lo, +cfg.lo) : (floor != null ? Math.max(r.lo, floor) : r.lo);
       var hi = cfg.hi !== undefined && cfg.hi !== '' ? Math.min(r.hi, +cfg.hi) : r.hi;
-      return {key: r.key, v0: v0, lo: Math.min(lo, v0), hi: Math.max(hi, v0), trainedLo: r.lo, trainedHi: r.hi,
-        int: !!(D.fields[r.key] || {}).int, on: cfg.on !== undefined ? cfg.on : PROGRAM_LEVERS.indexOf(r.key) < 0, cost: parseFloat(cfg.cost) > 0 ? parseFloat(cfg.cost) : 0};
+      return {key: r.key, real: r.real, use: r.use, sc: r.sc, def: r.def, v0: v0, lo: Math.min(lo, v0), hi: Math.max(hi, v0), trainedLo: r.lo, trainedHi: r.hi,
+        int: !!(D.fields[r.real] || {}).int, on: cfg.on !== undefined ? cfg.on : PROGRAM_LEVERS.indexOf(r.real) < 0, cost: parseFloat(cfg.cost) > 0 ? parseFloat(cfg.cost) : 0};
     });
   }
 
+  // The trained model of each use, with its share (one use: share 1), or null
+  // while one is missing or loading.
+  function optModels() {
+    if (!S.mix) {
+      var mk = modelKeyFor(S.type, S.station), m = mk && SUR[mk];
+      return m ? [{m: m, share: 1, i: null, sc: S.sc, type: S.type}] : null;
+    }
+    if (mixEmpty()) return null;
+    var out = [];
+    for (var parts = mixParts(), j = 0; j < parts.length; j++) {
+      var k = modelKeyFor(parts[j].u.type, S.station), mm = k && SUR[k];
+      if (!mm) { if (k && SUR_INDEX[k]) loadModel(k); return null; }
+      out.push({m: mm, share: parts[j].u.share / 100, i: j, sc: parts[j].sc, def: parts[j].def, type: parts[j].u.type});
+    }
+    return out;
+  }
+  function optHash() {
+    return (S.mix ? mixHash(mixParts()) + '|' + S.mix.uses.map(function (u) { return u.share.toFixed(3); }).join(',') : scenarioHash(S.sc)) +
+      '|' + S.coolPct + '|' + S.heatPct;
+  }
+  function levLabel(l) {
+    return (l.use === null || !S.mix || !S.mix.uses[l.use] ? '' : shortLabel(S.mix.uses[l.use].type) + ': ') + (SWEEP_LABELS[l.real] || l.real);
+  }
+  function levTag(l) {
+    if (!S.mix) return '';
+    return l.use === null ? '<span class="tag">whole building</span> ' : '<span class="tag mu-tag"><i class="dot" style="background:' +
+      USE_COLORS[l.use % USE_COLORS.length] + '"></i>' + esc(shortLabel(S.mix.uses[l.use].type)) + '</span> ';
+  }
+
   function runOptimizer() {
-    var mk = modelKeyFor(S.type, S.station), m = mk && SUR[mk], o = S.opt;
+    var ms = optModels(), o = S.opt;
     var tc = parseFloat(o.clg), th = parseFloat(o.htg);
     if (!(tc > 0)) tc = NaN;
     if (!(th > 0)) th = NaN;
-    if (!m || (isNaN(tc) && isNaN(th))) return;
-    var sc0 = S.sc, def = S.defaults, gfa = sc0.gfa_m2;
+    if (!ms || (isNaN(tc) && isNaN(th))) return;
+    var sc0 = S.sc, gfa = sc0.gfa_m2, cf = sc0.cooling_sizing_factor, hf = sc0.heating_sizing_factor;
     var names = ['clg_db_' + S.coolPct + '|total_w_m2', 'clg_dp_' + S.coolPct + '|total_w_m2', 'htg_' + S.heatPct + '|total_w_m2'];
     var levers = optLevers().filter(function (l) { return l.on && l.hi > l.lo; });
+    ms.forEach(function (x) { x.levers = levers.filter(function (l) { return l.use === null || l.use === x.i; }); });
+    var memo = ms.map(function () { return {}; });
+    // Each use with the levers that apply to it, weighted by share and added
+    // per design day; cooling is the larger of the two cooling days.
     function evaluate(vals) {
-      var sc = sc0;
-      Object.keys(vals).forEach(function (k) { if (vals[k] !== leverValueNow(k)) sc = sweepScenario(sc, def, k, vals[k]); });
-      var p = C.predictSome(m, sc, names);
-      return {clg: Math.max(p[names[0]], p[names[1]]) * gfa * sc0.cooling_sizing_factor, htg: p[names[2]] * gfa * sc0.heating_sizing_factor};
+      var c0 = 0, c1 = 0, h = 0;
+      ms.forEach(function (x, j) {
+        // Most points move one use's inputs only: the other uses reuse their
+        // prediction for the same values (memo per use).
+        var mine = x.levers.map(function (l) { var v = vals[l.key]; return v === undefined ? l.v0 : v; }), id = mine.join(',');
+        var p = memo[j][id];
+        if (!p) {
+          var sc = x.sc;
+          x.levers.forEach(function (l, n) { if (mine[n] !== l.v0) sc = sweepScenario(sc, l.def, l.real, mine[n]); });
+          p = memo[j][id] = C.predictSome(x.m, sc, names);
+        }
+        c0 += x.share * p[names[0]]; c1 += x.share * p[names[1]]; h += x.share * p[names[2]];
+      });
+      return {clg: Math.max(c0, c1) * gfa * cf, htg: h * gfa * hf};
     }
     var r = C.optimize(levers, evaluate, {clg: isNaN(tc) ? null : tc / 100, htg: isNaN(th) ? null : th / 100});
-    o.result = {hash: scenarioHash(sc0) + '|' + S.coolPct + '|' + S.heatPct, r: r, levers: levers, failed: C.failedTest(m, S.type, sc0)};
+    var failed = ms.filter(function (x) { return C.failedTest(x.m, x.type, x.sc); }).map(function (x) { return x.type; });
+    o.result = {hash: optHash(), r: r, levers: levers, failed: failed.length ? failed : null};
   }
 
   function optimizerCard(g) {
-    var mk = modelKeyFor(S.type, S.station), m = mk && SUR[mk], o = S.opt;
+    var ms = optModels(), o = S.opt;
     var h = '<section class="card r-card goal-card" id="planner"><div class="gc-grid"><div class="gc-a"><h2>Set a goal</h2>' +
       '<p class="sub">Say how much smaller you want the equipment; the tool searches the trained model for a plan of design changes that gets there.</p></div>';
-    if (!m) return h + '<div class="gc-b"><p class="sub">Needs a trained model for this building type and location.</p></div></div></section>';
+    if (!ms) return h + '<div class="gc-b"><p class="sub">' + (S.mix ? (mixEmpty() ? 'Add the uses above first.' : 'Needs a trained model for every use at this location (loading, or not trained).') :
+      'Needs a trained model for this building type and location.') + '</p></div></div></section>';
     h += '<div class="gc-b"><label class="goal cool"><span>' + SNOW + 'Cooling smaller by</span><span class="goal-in"><input id="f-opt-clg" type="number" min="0" max="90" step="1" value="' +
       esc(o.clg) + '" inputmode="numeric"> %</span></label><label class="goal heat"><span>' + FLAME + 'Heating smaller by</span><span class="goal-in"><input id="f-opt-htg" type="number" min="0" max="90" step="1" value="' +
       esc(o.htg) + '" inputmode="numeric"> %</span></label><button class="btn secondary" type="button" id="b-opt">' + (o.result ? 'Update plan' : 'Find a plan') + '</button>' +
@@ -1627,23 +1686,25 @@
       levers.filter(function (l) { return l.on; }).length + ' of ' + levers.length + ' allowed)</summary>' +
       '<div class="scroll-x"><table class="t"><thead><tr><th>Allow</th><th>Lever</th><th>Now</th><th>Lowest</th><th>Highest</th><th>Cost per unit ($, optional)</th></tr></thead><tbody>';
     levers.forEach(function (l) {
-      eng += '<tr><td><input type="checkbox" data-opt-on="' + l.key + '"' + (l.on ? ' checked' : '') + ' aria-label="Allow ' + esc(SWEEP_LABELS[l.key]) + '"></td><td>' + esc(SWEEP_LABELS[l.key]) + '</td>' +
-        '<td class="num">' + sweepValue(l.key, l.v0) + '</td>' +
-        '<td><input class="opt-num" type="number" step="' + leverStep(l.key) + '" data-opt-lo="' + l.key + '" value="' + esc(leverDisp(l.key, l.lo)) + '" aria-label="Lowest ' + esc(SWEEP_LABELS[l.key]) + '" title="Trained range starts at ' + esc(leverDisp(l.key, l.trainedLo)) + '"></td>' +
-        '<td><input class="opt-num" type="number" step="' + leverStep(l.key) + '" data-opt-hi="' + l.key + '" value="' + esc(leverDisp(l.key, l.hi)) + '" aria-label="Highest ' + esc(SWEEP_LABELS[l.key]) + '" title="Trained range ends at ' + esc(leverDisp(l.key, l.trainedHi)) + '"></td>' +
-        '<td><input class="opt-num" type="number" min="0" step="any" data-opt-cost="' + l.key + '" value="' + esc(leverCostDisp(l.key, (o.levers[l.key] || {}).cost)) + '" aria-label="Cost per unit for ' + esc(SWEEP_LABELS[l.key]) + '"></td></tr>';
+      var ln = levLabel(l), rk = l.real;
+      eng += '<tr><td><input type="checkbox" data-opt-on="' + esc(l.key) + '"' + (l.on ? ' checked' : '') + ' aria-label="Allow ' + esc(ln) + '"></td><td>' + esc(ln) + '</td>' +
+        '<td class="num">' + sweepValue(rk, l.v0) + '</td>' +
+        '<td><input class="opt-num" type="number" step="' + leverStep(rk) + '" data-opt-lo="' + esc(l.key) + '" value="' + esc(leverDisp(rk, l.lo)) + '" aria-label="Lowest ' + esc(ln) + '" title="Trained range starts at ' + esc(leverDisp(rk, l.trainedLo)) + '"></td>' +
+        '<td><input class="opt-num" type="number" step="' + leverStep(rk) + '" data-opt-hi="' + esc(l.key) + '" value="' + esc(leverDisp(rk, l.hi)) + '" aria-label="Highest ' + esc(ln) + '" title="Trained range ends at ' + esc(leverDisp(rk, l.trainedHi)) + '"></td>' +
+        '<td><input class="opt-num" type="number" min="0" step="any" data-opt-cost="' + esc(l.key) + '" value="' + esc(leverCostDisp(rk, (o.levers[l.key] || {}).cost)) + '" aria-label="Cost per unit for ' + esc(ln) + '"></td></tr>';
     });
     eng += '</tbody></table></div><p class="sub">Equipment power and occupant density start switched off (they follow ' +
       'the client\'s use, not the design). Outdoor air starts at the code rate as its lowest value, and window-to-wall ratio at ' + fmt(OPT_WWR_MIN * 100, 0) + '% (a design choice for daylight and views, not a code value; lower it here if the project allows). Values are in the selected units (WWR and heat recovery as fractions). ' +
       'Cost is your $ for the whole building per unit change of that input; used only for the lowest-cost plan. "Smallest overall change" counts each move as the share ' +
       'it uses of that input\'s room, from its current value to the end of its range.</p>';
-    var res = o.result, key = scenarioHash(S.sc) + '|' + S.coolPct + '|' + S.heatPct;
+    var res = o.result, key = optHash();
     if (!res) return h + '</div>' + eng + '</details></section>';
     if (res.hash !== key) {
       // The plan itself changed the answers (Apply plan / Check in EnergyPlus): say so, not "out of date".
       var ap = o.applied && o.applied.hash === key ? o.applied : null;
       if (ap) {
-        var epNow = S.ep && S.ep.hash === scenarioHash(S.sc);
+        var epNow = S.mix ? S.mix.uses.every(function (u, i) { var e = S.mixEp[u.type]; return e && e.hash === scenarioHash(useScenario(i)); })
+          : S.ep && S.ep.hash === scenarioHash(S.sc);
         return h + '<div class="gc-c"><span class="pstat ok">✓ Plan applied to your answers</span><p class="sub">' +
           (S.running ? 'EnergyPlus is running; the results above update when it finishes.' :
             epNow ? 'The results above are a full EnergyPlus simulation of your answers with this plan.' :
@@ -1653,7 +1714,10 @@
       return h + '<div class="gc-c"><span class="pstat no">Your answers changed since this plan. Select Update plan.</span></div></div>' + eng + '</details></section>';
     }
     var r = res.r, b = r.baseline, wantC = r.goal.clg != null, wantH = r.goal.htg != null;
-    if (res.failed) h += '<div class="note warn gc-full">The trained model for this type and location missed the accuracy limit, so this plan is indicative. Check it in EnergyPlus.</div>';
+    if (res.failed) h += '<div class="note warn gc-full">The trained model for ' + (S.mix ? res.failed.map(shortLabel).join(', ') : 'this type') +
+      ' at this location missed the accuracy limit, so this plan is indicative. Check it in EnergyPlus.</div>';
+    var LV = {};
+    res.levers.forEach(function (l) { LV[l.key] = l; });
     var plans = r.feasible ? [['fewest', 'Fewest changes', r.fewest], ['smallest', 'Smallest overall change', r.smallest], ['cheapest', 'Lowest cost', r.cheapest]]
       .filter(function (x) { return x[2]; }) : [['best', 'Best possible', r.bestAchievable]];
     // Plans that come out identical are shown as one option, with both names.
@@ -1684,8 +1748,9 @@
       : 'Best possible: cooling −' + fmt(gotC, 1) + '%, heating ' + (gotH >= 0 ? '−' : '+') + fmt(Math.abs(gotH), 1) + '%';
     o.lastList = null;
     var list = '<ul class="checklist">' + d.moved.map(function (mv) {
-      return '<li><span class="tick" aria-hidden="true">✓</span><div><b>' + plainAction(mv.key, mv.to, !wantC) + '</b><span class="rk-hint">' +
-        esc(SWEEP_LABELS[mv.key]) + ': ' + sweepValue(mv.key, mv.from) + ' → ' + sweepValue(mv.key, mv.to) + '</span></div>' +
+      var l = LV[mv.key];
+      return '<li><span class="tick" aria-hidden="true">✓</span><div><b>' + levTag(l) + plainAction(l.real, mv.to, !wantC, l.sc, l.def) + '</b><span class="rk-hint">' +
+        esc(levLabel(l)) + ': ' + sweepValue(l.real, mv.from) + ' → ' + sweepValue(l.real, mv.to) + '</span></div>' +
         '<span class="eff cool" title="Cooling">' + SNOW + 'C ' + (mv.saves.clg >= 0 ? '−' : '+') + fmt(Math.abs(mv.saves.clg / b.clg * 100), 1) + '%</span>' +
         '<span class="eff heat" title="Heating">' + FLAME + 'H ' + (mv.saves.htg >= 0 ? '−' : '+') + fmt(Math.abs(mv.saves.htg / b.htg * 100), 1) + '%</span></li>';
     }).join('') + '</ul>';
@@ -1703,7 +1768,7 @@
       if (prevPc != null && pc < prevPc + 0.5 && c.pt.s > 0) return;
       met = c.pt.s <= 0; prevPc = pc;
       eng += '<li><div class="oc-n">' + c.levers + ' change' + (c.levers > 1 ? 's' : '') + '</div><div class="oc-what">' +
-        dd.moved.map(function (mv) { return esc(SWEEP_LABELS[mv.key]) + ' ' + sweepValue(mv.key, mv.from) + ' → ' + sweepValue(mv.key, mv.to); }).join('; ') +
+        dd.moved.map(function (mv) { var l = LV[mv.key]; return esc(levLabel(l)) + ' ' + sweepValue(l.real, mv.from) + ' → ' + sweepValue(l.real, mv.to); }).join('; ') +
         '</div><div class="oc-res num">' + (byH ? 'Heating −' + fmt(pcH, 1) + '%' : 'Cooling −' + fmt(pcC, 1) + '%') +
         (c.pt.s <= 0 ? ' · meets goal' : '') + '</div></li>';
     });
@@ -3125,8 +3190,13 @@
         '<p><b>Whole building</b> inputs (walls, windows, shape, air leaks) change every use. Inputs that belong to a use (people, lighting, equipment, setpoints, fresh air, heat recovery) change that use only and carry its name.</p>' +
         '<p>Savings don\'t simply add up when combined. <b>Apply</b> sets the change on the left, on that use\'s tab.</p>' +
         '<p>Window area stays at or above ' + fmt(wwrFloorNow() * 100, 0) + '% of the wall, the goal finder\'s minimum (change it there, on a single-use building).</p>');
-      h += row('<div class="card"><h2>Goals and yearly energy</h2><p class="sub">The goal finder, plant cost and yearly energy work on one use for now. ' +
-        'Choose a single building type in the setup bar to use them.</p></div>', 'One use for now', '<p>These tools need a model of the whole mix, which is the next step.</p>');
+      if (g) h += row(optimizerCard(g), 'Set a goal',
+        '<p>Enter how much smaller you want each peak. The tool searches combinations of changes in every use\'s trained model, added up by share as in the result above, and suggests a plan.</p>' +
+        '<p><b>Whole building</b> changes (walls, windows, shape, air leaks) apply to every use; a use\'s own changes (lighting, setpoints, fresh air, heat recovery) carry its name.</p>' +
+        '<p>Choose which inputs the tool may change, and how far, under <b>For engineers: levers and ranges</b>. Add costs there to get a lowest-cost plan.</p>' +
+        '<p><b>Apply plan</b> sets every change on its use; then Run full simulation to check it in EnergyPlus.</p>');
+      h += row('<div class="card"><h2>Plant cost and yearly energy</h2><p class="sub">Plant cost and yearly energy work on one use for now. ' +
+        'Choose a single building type in the setup bar to use them.</p></div>', 'One use for now', '<p>These need a yearly model of the whole mix, which is the next step.</p>');
       return h + (S.adv ? engCard(res, g, b, ep) : '') + '</div>';
     }
     h += row(sensitivityCard('list'), 'Top 5 measures',
@@ -3521,7 +3591,21 @@
     else if (t.id === 'b-opt') { t.disabled = true; t.textContent = 'Searching…'; setTimeout(function () { runOptimizer(); render(); }, 20); }
     else if (t.getAttribute('data-opt-apply')) {
       var vals = S.opt.picks[t.getAttribute('data-opt-apply')];
-      if (vals) {
+      if (vals && S.mix && S.opt.result) {
+        // Mixed use: whole-building changes go to the shared shell, a use's
+        // changes to that use (its tab, or its stored inputs).
+        syncActive();
+        S.opt.result.levers.forEach(function (l) {
+          var v = vals[l.key];
+          if (v === undefined || Math.abs(v - l.v0) <= 1e-12) return;
+          if (l.real === 'infiltration_ach') S.infFacade = null;
+          if (l.use === null || l.use === S.mix.active) S.sc = sweepScenario(S.sc, l.use === null ? S.defaults : l.def, l.real, v);
+          else if (S.mix.uses[l.use]) S.mix.uses[l.use].prog = progOf(sweepScenario(useScenario(l.use), l.def, l.real, v));
+        });
+        syncActive();
+        S.opt.applied = {hash: optHash(), list: S.opt.lastList};
+        S.custom = {}; S.rebuild = true; save(); render();
+      } else if (vals) {
         var ch = Object.keys(vals).filter(function (k) { return Math.abs(vals[k] - leverValueNow(k)) > 1e-12; })
           .map(function (k) { return {key: k, v: vals[k]}; });
         // Record the applied plan before the page redraws, so the card shows
@@ -3616,10 +3700,10 @@
     if (t.id === 'f-opt-clg') o.clg = t.value;
     else if (t.id === 'f-opt-htg') o.htg = t.value;
     else if ((k = t.getAttribute('data-opt-on'))) (o.levers[k] = o.levers[k] || {}).on = t.checked;
-    else if ((k = t.getAttribute('data-opt-lo'))) (o.levers[k] = o.levers[k] || {}).lo = leverFromDisp(k, t.value);
-    else if ((k = t.getAttribute('data-opt-hi'))) (o.levers[k] = o.levers[k] || {}).hi = leverFromDisp(k, t.value);
+    else if ((k = t.getAttribute('data-opt-lo'))) (o.levers[k] = o.levers[k] || {}).lo = leverFromDisp(k.split('|').pop(), t.value);
+    else if ((k = t.getAttribute('data-opt-hi'))) (o.levers[k] = o.levers[k] || {}).hi = leverFromDisp(k.split('|').pop(), t.value);
     else if ((k = t.getAttribute('data-opt-cost'))) {
-      var cv = parseFloat(t.value), lu = UNITS[unitOf(k)];
+      var cv = parseFloat(t.value), lu = UNITS[unitOf(k.split('|').pop())];
       (o.levers[k] = o.levers[k] || {}).cost = isNaN(cv) ? '' : (isIP() && lu ? cv * lu.k : cv);   // stored per SI unit
     }
   }
