@@ -37,35 +37,67 @@ EPW_DIR = os.path.join(HERE, 'weather', 'epw')     # git-ignored download cache
 
 
 def epw_path(station_id):
-    """The station's typical-year (TMY3) weather file from the DOE EnergyPlus
-    weather library, downloaded on first use and cached in engine/weather/epw."""
-    with open(os.path.join(HERE, 'stations.json')) as f:
-        manifest = json.load(f)
-    st = next((s for s in manifest['stations'] if s['id'] == station_id), None)
-    if not st:
-        raise scenario.ScenarioError('unknown station %r' % station_id)
+    """The station's typical-year weather file from the DOE EnergyPlus weather
+    library, downloaded on first use and cached in engine/weather/epw. Works for
+    the trained stations and for any station in the global list."""
+    st = station_entry(station_id)
     stem = os.path.basename(st['path'])
     path = os.path.join(EPW_DIR, stem + '.epw')
     if not os.path.exists(path):
         import urllib.request
         os.makedirs(EPW_DIR, exist_ok=True)
-        url = '%s/%s/%s.epw' % (manifest['base_url'], st['path'], stem)
         tmp = path + '.part'
-        with urllib.request.urlopen(url, timeout=60) as r, open(tmp, 'wb') as f:
+        with urllib.request.urlopen(st['epw_url'], timeout=60) as r, open(tmp, 'wb') as f:
             shutil.copyfileobj(r, f)
         os.replace(tmp, path)
     return path
 
 
-def load_station(station_id):
+GLOBAL_DIR = os.path.join(HERE, 'weather', 'global')
+GLOBAL_ID = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.\-]*$')
+
+
+def _global_record(station_id):
+    if not GLOBAL_ID.match(station_id or ''):
+        return None
+    p = os.path.join(GLOBAL_DIR, station_id + '.json')
+    if not os.path.isfile(p):
+        return None
+    with open(p) as f:
+        return json.load(f)
+
+
+def station_entry(station_id):
+    """{'id', 'label', 'path', 'epw_url', 'global'} for a trained or global station."""
     with open(os.path.join(HERE, 'stations.json')) as f:
         manifest = json.load(f)
     for st in manifest['stations']:
         if st['id'] == station_id:
             stem = os.path.basename(st['path'])
-            base = os.path.join(HERE, 'weather', stem)
-            return st, weather.parse_ddy(base + '.ddy'), weather.parse_stat(base + '.stat')
+            return dict(st, epw_url='%s/%s/%s.epw' % (manifest['base_url'], st['path'], stem), **{'global': False})
+    rec = _global_record(station_id)
+    if rec:
+        url = rec['source'][:-len('.ddy')] + '.epw'
+        return {'id': rec['id'], 'label': rec['label'], 'path': rec['path'] + '/' + rec['id'],
+                'epw_url': url, 'global': True}
     raise scenario.ScenarioError('unknown station %r' % station_id)
+
+
+def load_station(station_id):
+    """(station, parsed .ddy, parsed .stat) for a trained station (its own
+    .ddy/.stat files) or a global one (engine/weather/global/<id>.json, built
+    by fetch_weather_global.py, whose zone is the ASHRAE 169 zone)."""
+    st = station_entry(station_id)
+    if not st['global']:
+        base = os.path.join(HERE, 'weather', os.path.basename(st['path']))
+        return st, weather.parse_ddy(base + '.ddy'), weather.parse_stat(base + '.stat')
+    rec = _global_record(station_id)
+    ddy = weather.parse_ddy_text(rec['ddy'])
+    ddy['source_note'] = ddy['source_note'] or rec.get('design_source')
+    stat = {'climate_zone': rec['zone169']['zone'], 'ground_temps_0p5m': rec['ground_temps_0p5m'],
+            'zone_source': 'ASHRAE 169 (engine/lib/locations.py)'}
+    st.update(lat=rec['lat'], lon=rec['lon'], country=rec['country'], zone169=rec['zone169'])
+    return st, ddy, stat
 
 
 def find_energyplus():
@@ -82,7 +114,7 @@ def find_energyplus():
 
 def build_model(user):
     st, ddy, stat = load_station(user.get('station'))
-    sc, prov = scenario.resolve(user, stat['climate_zone'])
+    sc, prov = scenario.resolve(user, stat['climate_zone'], stat_zone_source='169' if stat.get('zone_source') else None)
     return st, ddy, stat, sc, prov
 
 

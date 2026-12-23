@@ -15,8 +15,28 @@
   var SUR = window.LOADS_SURROGATE_MODELS = window.LOADS_SURROGATE_MODELS ||
     ((window.LOADS_SURROGATE && window.LOADS_SURROGATE.models) || {});
   var SUR_LOADING = {};
+  // Global locations (data/loads-locations.js, from engine/fetch_weather_global.py):
+  // every DOE weather station with ASHRAE design days, with its ASHRAE 169 zone
+  // and, when it has no trained model of its own, the trained station that
+  // stands in for instant estimates (same thermal zone, closest design
+  // conditions). EnergyPlus always runs with the location's own design days.
+  var LL = window.LOADS_LOCATIONS || {rows: [], compare: []};
+  var LOC = {}, LOC_BY_LABEL = {};
+  LL.rows.forEach(function (r) {
+    var o = {id: r[0], label: r[1], country: r[2], lat: r[3], lon: r[4], zone: r[5], standin: r[6], diffs: r[7], trained: !!r[8]};
+    LOC[o.id] = o; LOC_BY_LABEL[o.label.toLowerCase()] = o.id;
+  });
+  // The trained station whose models answer for a location (itself if trained).
+  function modelStation(id) { var l = LOC[id]; return !l || l.trained ? id : l.standin; }
+  function standinOf(id) { var l = LOC[id]; return l && !l.trained && l.standin ? l : null; }
+  // A southern-hemisphere location estimated with a northern model: mirror the
+  // building north-south first (core.js mirrorNS).
+  function needsMirror(id) { var l = LOC[id], m = l && LOC[modelStation(id)]; return !!(l && m && l.lat < 0 && m.lat >= 0); }
+  function ms(sc) { return needsMirror(sc.station || S.station) ? C.mirrorNS(sc) : sc; }
   // A building-type model if one was trained, else the shared model for the station.
   function modelKeyFor(type, station) {
+    station = modelStation(station);
+    if (!station) return null;
     var k = type + '|' + station;
     if (SUR_INDEX[k] || SUR[k]) return k;
     k = 'unified|' + station;
@@ -231,9 +251,46 @@
     sys: {vavMin: '', lossC: '', lossH: ''}, campus: {station: null, list: [], ep: {}, running: null, error: null},
     mix: null, mixEp: {}, adv: false, setup: {station: '', gfa: '', floors: '', type: ''}, setupDone: false};
 
+  // Design-day tables of global stations, fetched when first shown.
+  var GDD = {}, GDD_LOADING = {};
+  function loadGlobalDD(id) {
+    if (GDD[id] || GDD_LOADING[id] || !LOC[id] || LOC[id].trained) return;
+    GDD_LOADING[id] = true;
+    fetch('engine/weather/global/' + encodeURIComponent(id) + '.json' + (window.LOADS_BUILD ? '?v=' + window.LOADS_BUILD : ''))
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (j) { if (j) { GDD[id] = j; render(); } else GDD_LOADING[id] = 'error'; },
+        function () { GDD_LOADING[id] = 'error'; });
+  }
   function stationById(id) {
     for (var i = 0; i < D.stations.length; i++) if (D.stations[i].id === id) return D.stations[i];
+    var l = LOC[id];
+    if (l) {
+      var g = GDD[id];
+      return {id: l.id, label: l.label, lat: l.lat, lon: l.lon, climate_zone_stat: l.zone, global: true, file: l.id,
+        design_days: g && g.design_days_ui, design_source: g && g.design_source, elev_m: g && g.elevation_m};
+    }
     return D.stations[0];
+  }
+  function okStationId(id) { return !!id && (!!LOC[id] || D.stations.some(function (x) { return x.id === id; })); }
+  // Location picker: type to search all locations (a datalist of their labels).
+  function locationField(idAttr, cur, typed) {
+    var ok = cur && okStationId(cur), l = ok && (LOC[cur] || stationById(cur));
+    return '<input id="' + idAttr + '" class="loc-in' + (!ok && typed ? ' bad' : '') + '" list="loc-list" autocomplete="off" spellcheck="false" ' +
+      'placeholder="Type a city or airport" aria-label="Location: type to search ' + (LL.rows.length || D.stations.length) + ' weather stations" value="' +
+      esc(ok ? l.label : (typed || '')) + '">';
+  }
+  function locationList() {
+    if (document.getElementById('loc-list')) return;
+    var dl = document.createElement('datalist'); dl.id = 'loc-list';
+    var rows = LL.rows.length ? LL.rows.map(function (r) { return r[1]; }) : D.stations.map(function (x) { return x.label; });
+    dl.innerHTML = rows.map(function (t) { return '<option value="' + esc(t) + '">'; }).join('');
+    document.body.appendChild(dl);
+  }
+  function locationIdFor(text) {
+    var t = String(text || '').trim().toLowerCase();
+    if (LOC_BY_LABEL[t]) return LOC_BY_LABEL[t];
+    var hit = D.stations.filter(function (x) { return x.label.toLowerCase() === t; })[0];
+    return hit ? hit.id : null;
   }
 
   function envZones() {
@@ -244,7 +301,8 @@
   // file) unless the user overrides it under Advanced.
   function stationZone() {
     var z = stationById(S.station).climate_zone_stat;
-    return envZones().indexOf(z) >= 0 ? z : z.charAt(0);    // e.g. "7" for "7A"
+    // "7" for "7A"; zone 0 is kept (core.js defaults uses zone 1 values, labelled).
+    return envZones().indexOf(z) >= 0 || z.charAt(0) === '0' ? z : z.charAt(0);
   }
 
   function resetScenario() {
@@ -350,7 +408,7 @@
   // ── Project setup bar: four entries asked each time the tool opens ──────
   // S.setup holds what was typed; S.setupDone once all four are valid.
   function setupValid(s) {
-    return !!(s.station && stationById(s.station).id === s.station && parseFloat(s.gfa) > 0 &&
+    return !!(s.station && okStationId(s.station) && parseFloat(s.gfa) > 0 &&
       parseInt(s.floors, 10) >= 1 && (s.type === 'mixed' || D.archetypes.types[s.type]));
   }
   function setupFromState() {
@@ -392,8 +450,7 @@
     var h = '<section class="setup" aria-label="Project setup">' + (S.setupDone ? '' :
       '<p class="setup-intro"><b>Start with four entries.</b> Asked each time the tool opens; everything below fills in from them. ' +
       'Or open a saved project from the Project menu.</p>') + '<div class="setup-row">';
-    h += '<label class="sf sf-loc"><span>Location *</span><select id="s-station"><option value="">Choose a location</option>' +
-      D.stations.map(function (x) { return '<option value="' + x.id + '"' + (x.id === s.station ? ' selected' : '') + '>' + esc(x.label) + '</option>'; }).join('') + '</select></label>';
+    h += '<label class="sf sf-loc"><span>Location *</span>' + locationField('s-station', s.station, s.locText) + '</label>';
     h += '<label class="sf sf-gfa"><span>Floor area *</span><span class="in"><input id="s-gfa" type="number" min="0" inputmode="decimal" placeholder="e.g. ' +
       (isIP() ? '100,000' : '10,000') + '" value="' + esc(s.gfa) + '"><span class="sfx">' + (isIP() ? 'ft²' : 'm²') + '</span></span></label>';
     h += '<label class="sf sf-n"><span>Floors *</span><input id="s-floors" type="number" min="1" max="60" step="1" inputmode="numeric" placeholder="e.g. 4" value="' + esc(s.floors) + '"></label>';
@@ -484,7 +541,7 @@
 
   function applyState(s) {
     if (!s || !D.archetypes.types[s.type] || !s.sc || envZones().indexOf(s.sc.climate_zone) < 0) return false;
-    S.type = s.type; S.station = stationById(s.station).id; S.czOverride = envZones().indexOf(s.czOverride) >= 0 ? s.czOverride : null;
+    S.type = s.type; S.station = okStationId(s.station) ? s.station : D.stations[0].id; S.czOverride = envZones().indexOf(s.czOverride) >= 0 ? s.czOverride : null;
     S.coolPct = ['0.4', '1', '2'].indexOf(s.coolPct) >= 0 ? s.coolPct : '0.4';
     S.heatPct = ['99.6', '99'].indexOf(s.heatPct) >= 0 ? s.heatPct : '99.6';
     S.units = s.units === 'si' ? 'si' : 'ip';
@@ -544,7 +601,7 @@
     if (okNum(v)) return v;
     return typeof v === 'string' && v.trim() !== '' && isFinite(+v) ? v.trim() : '';
   }
-  function okStation(id) { return D.stations.some(function (x) { return x.id === id; }); }
+  function okStation(id) { return okStationId(id); }
 
   // A scenario from a file: only the fields and value types the page uses;
   // anything missing takes the building type's default.
@@ -704,11 +761,14 @@
     // A model that missed the accuracy limit on its independent EnergyPlus test
     // is still shown, labelled as indicative with its tested error, next to a
     // one-click EnergyPlus confirmation.
-    var failed = C.failedTest(m, sc.type, sc);
-    var r = C.surrogateResult(m, sc);
+    var failed = C.failedTest(m, sc.type, ms(sc));
+    var r = C.surrogateResult(m, ms(sc));
     if (r.incompatible) return {source: 'none', reason: 'incompatible'};
     if (r.fixedDiffs.length) return {source: 'none', reason: 'fixed', fixedDiffs: r.fixedDiffs};
     if (failed) r.failed = failed;
+    var sl = standinOf(sc.station);
+    if (sl) r.standin = {id: sl.standin, label: stationById(sl.standin).label, diffs: sl.diffs, zone: sl.zone,
+      mirrored: needsMirror(sc.station)};
     return r;
   }
 
@@ -718,7 +778,7 @@
     var cf = sc.cooling_sizing_factor, hf = sc.heating_sizing_factor;
     var c = g.cooling, h = g.heating;
     return {
-      source: result.source, failed: result.failed || null, gfa: sc.gfa_m2, result: result, cBlock: c, hBlock: h,
+      source: result.source, failed: result.failed || null, standin: result.standin || null, gfa: sc.gfa_m2, result: result, cBlock: c, hBlock: h,
       cKey: c && c.key, hKey: h && h.key,
       clg: c && c.total_w * cf, clgSens: c && c.sensible_w != null ? c.sensible_w * cf : null,
       clgLat: c && c.latent_w != null ? c.latent_w * cf : null,
@@ -860,7 +920,7 @@
   function srcText(g) {
     if (!g) return 'Needs EnergyPlus';
     if (g.source === 'energyplus') return 'EnergyPlus';
-    return g.failed ? 'Indicative estimate · ±' + fmt(Math.ceil(g.failed.worst), 0) + '%' : 'Instant estimate';
+    return (g.failed ? 'Indicative estimate · ±' + fmt(Math.ceil(g.failed.worst), 0) + '%' : 'Instant estimate') + (g.standin ? ' · stand-in' : '');
   }
 
   function deltaHtml(cur, base, unitFmt) {
@@ -902,11 +962,54 @@
         if (ADIA_LABEL[d.input]) return '<b>' + esc(ADIA_LABEL[d.input]) + '</b> (not varied in this model\'s training runs)';
         return '<b>' + esc(d.input) + '</b> (trained ' + esc(d.trained === null ? 'none' : d.trained) + ', now ' + esc(d.value === null ? 'none' : d.value) + ')';
       }).join(', ') + '.<br>Click <b>Run full simulation</b> for this scenario.';
+    } else if (LOC[S.station] && !LOC[S.station].trained && !LOC[S.station].standin) {
+      h += 'No instant estimate for ' + esc(stationById(S.station).label) + ': none of the trained stations is in ASHRAE climate zone ' +
+        esc(LOC[S.station].zone.charAt(0)) + ', so no model can stand in.<br>' +
+        (engineOn ? 'Click <b>Run full simulation</b>: EnergyPlus runs with this location\'s own ASHRAE design days.' : esc((S.engine && S.engine.reason) || 'EnergyPlus cannot run in this browser.'));
     } else {
       h += 'No trained model for ' + esc(D.archetypes.types[S.type].label) + ' in ' + esc(stationById(S.station).label) + ' yet.<br>' +
         (engineOn ? 'Click <b>Run full simulation</b> to calculate this scenario.' : esc((S.engine && S.engine.reason) || 'EnergyPlus cannot run in this browser.'));
     }
     return h + '</div>';
+  }
+
+  // Instant estimates for a location without its own model come from a stand-in.
+  function standinNote(id) {
+    var l = standinOf(id);
+    if (!l) return '';
+    var sl = stationById(l.standin), szone = (LOC[l.standin] || {}).zone || sl.climate_zone_stat;
+    var parts = (LL.compare || []).map(function (name, i) {
+      var d = l.diffs[i];
+      return esc(name) + ' ' + (d > 0 ? '+' : d < 0 ? '−' : '±') + (isIP() ? fmt(Math.abs(d) * 1.8, 1) + ' °F' : fmt(Math.abs(d), 1) + ' K');
+    });
+    return '<div class="note warn standin"><b>Stand-in model.</b> No model was trained for ' + esc(stationById(id).label) +
+      ' (ASHRAE zone ' + esc(l.zone) + '), so instant estimates use the one for ' + esc(sl.label) + ' (zone ' + esc(szone) + ')' +
+      (szone !== l.zone ? ', the closest trained station in the same thermal zone' : '') + '. Design conditions here differ: ' + parts.join(', ') + '.' +
+      (needsMirror(id) ? ' The building is mirrored north–south for the estimate, since this location is in the southern hemisphere.' : '') +
+      ' The model\'s tested error applies at ' + esc(sl.label) + ', not here. Click <b>Run full simulation</b> for EnergyPlus with this location\'s own design days; the two are then compared.</div>';
+  }
+
+  // EnergyPlus result next to the instant estimate for the same inputs, per design day.
+  function crossCheckHtml(res) {
+    if (S.mix || !res || res.source !== 'energyplus') return '';
+    var est = resultFor(S.sc, null);
+    if (!est || est.source !== 'surrogate') return '';
+    var sl = standinOf(S.station), who = sl ? 'stand-in model (' + esc(stationById(sl.standin).label) + ')' : 'instant estimate';
+    var keys = ['htg_99.6', 'htg_99', 'clg_db_0.4', 'clg_db_1', 'clg_db_2', 'clg_dp_0.4', 'clg_dp_1', 'clg_dp_2'].filter(function (k) {
+      return res.dd[k] && est.dd[k] && res.dd[k].total_w != null && est.dd[k].total_w != null;
+    });
+    if (!keys.length) return '';
+    var rows = keys.map(function (k) {
+      var e = res.dd[k].total_w, s0 = est.dd[k].total_w, heat = k.indexOf('htg') === 0;
+      var cap = heat ? capH : capC, d = e > 0 ? (s0 - e) / e * 100 : null;
+      return '<tr><td>' + DD_LABEL[k] + '</td><td class="num">' + fmt(cap(e), 1) + '</td><td class="num">' + fmt(cap(s0), 1) + '</td>' +
+        '<td class="num' + (d != null && Math.abs(d) > 5 ? ' bad' : '') + '">' + (d == null ? '–' : (d > 0 ? '+' : '') + fmt(d, 1) + '%') + '</td></tr>';
+    }).join('');
+    return '<details class="card xcheck"' + (sl ? ' open' : '') + '><summary><b>Cross-check:</b> EnergyPlus vs the ' + who + '</summary>' +
+      '<p class="sub">Peak load on each design day, before sizing factors (cooling ' + uC() + ', heating ' + uH() + '). ' +
+      'Differences above 5% are marked' + (sl ? '; with a stand-in they mostly reflect the different design conditions, so use the EnergyPlus figures here' : '') + '.</p>' +
+      '<div class="scroll-x"><table class="t"><thead><tr><th>Design day</th><th class="num">EnergyPlus</th><th class="num">Estimate</th><th class="num">Estimate vs EnergyPlus</th></tr></thead><tbody>' +
+      rows + '</tbody></table></div></details>';
   }
 
   function surrogateNotes(res, g) {
@@ -1159,7 +1262,7 @@
       });
       source = '<span class="badge ep">EnergyPlus sweep</span>';
     } else if (m) {
-      var res = C.surrogateResult(m, sc0);
+      var res = C.surrogateResult(m, ms(sc0));
       if (res.incompatible) return head + '<p class="sub">The trained model is from an older version of the tool; refit it.</p>' + close;
       var g = governed(res, sc0), out = (heating ? g.hKey : g.cKey) + '|total_w_m2';
       if (!m.outputs[out]) return head + '' + close;
@@ -1167,8 +1270,8 @@
       // can move the peak from the humid day to the hot dry day (or back):
       // take the larger of the two after every move, as the optimizer does.
       var outs = heating ? [out] : ['clg_db_' + S.coolPct + '|total_w_m2', 'clg_dp_' + S.coolPct + '|total_w_m2'].filter(function (k) { return m.outputs[k]; });
-      var peakOf = function (sc) { var p = C.predict(m, sc).perM2; return Math.max.apply(null, outs.map(function (k) { return p[k]; })); };
-      var failed = C.failedTest(m, S.type, sc0);
+      var peakOf = function (sc) { var p = C.predict(m, ms(sc)).perM2; return Math.max.apply(null, outs.map(function (k) { return p[k]; })); };
+      var failed = C.failedTest(m, S.type, ms(sc0));
       if (failed) {
         notes += '<div class="note warn">The model for this type and station missed the accuracy limit (' + fmt(failed.worst, 1) +
           '%), so these bars are indicative: the direction and ranking are a guide, the sizes are not. Run the exact sweep below for EnergyPlus figures.</div>';
@@ -1332,7 +1435,7 @@
       var loading = models.filter(function (x) { return !x.m && x.key && SUR_INDEX[x.key]; });
       if (loading.length) { loading.forEach(function (x) { loadModel(x.key); }); return head + '<p class="sub">Loading the trained models…</p>' + close; }
       var missing = parts.filter(function (p, j) { return !models[j].m; });
-      var fixed = parts.filter(function (p, j) { var r = models[j].m && C.surrogateResult(models[j].m, p.sc); return r && (r.incompatible || r.fixedDiffs.length); });
+      var fixed = parts.filter(function (p, j) { var r = models[j].m && C.surrogateResult(models[j].m, ms(p.sc)); return r && (r.incompatible || r.fixedDiffs.length); });
       if (missing.length) why = 'There is no trained model for ' + missing.map(function (p) { return shortLabel(p.u.type); }).join(', ') + ' at this station.';
       else if (fixed.length) why = 'You have changed inputs the trained model of ' + fixed.map(function (p) { return shortLabel(p.u.type); }).join(', ') + ' held fixed.';
       if (!why) {
@@ -1340,7 +1443,7 @@
         outs = outs.filter(function (k) { return models.every(function (x) { return x.m.outputs[k]; }); });
         if (!outs.length) why = 'The trained models do not cover this design day.';
         else {
-          var basePer = parts.map(function (p, j) { return C.predict(models[j].m, p.sc).perM2; });
+          var basePer = parts.map(function (p, j) { return C.predict(models[j].m, ms(p.sc)).perM2; });
           var peakOf = function (per) {
             return Math.max.apply(null, outs.map(function (k) { return per.reduce(function (s, x, j) { return s + parts[j].u.share / 100 * x[k]; }, 0); }));
           };
@@ -1348,12 +1451,12 @@
           basePeak = base * conv;
           cands.forEach(function (c) {
             var at = function (v) {
-              var per = parts.map(function (p, j) { return c.use === null || c.use === j ? C.predict(models[j].m, mixCandScenario(p, c, v)).perM2 : basePer[j]; });
+              var per = parts.map(function (p, j) { return c.use === null || c.use === j ? C.predict(models[j].m, ms(mixCandScenario(p, c, v))).perM2 : basePer[j]; });
               return (peakOf(per) - base) * conv;
             };
             rows.push({c: c, dl: at(c.lo), dh: at(c.hi)});
           });
-          var failed = parts.filter(function (p, j) { return C.failedTest(models[j].m, p.u.type, p.sc); });
+          var failed = parts.filter(function (p, j) { return C.failedTest(models[j].m, p.u.type, ms(p.sc)); });
           if (failed.length) notes += '<div class="note warn">The model for ' + failed.map(function (p) { return shortLabel(p.u.type); }).join(', ') +
             ' missed the accuracy limit at this station, so these figures are indicative: the direction and ranking are a guide, the sizes are not. Run the exact sweep below for EnergyPlus figures.</div>';
           source = '<span class="badge sur">' + (failed.length ? 'Indicative estimate' : 'Instant estimate') + '</span>';
@@ -1660,14 +1763,14 @@
         if (!p) {
           var sc = x.sc;
           x.levers.forEach(function (l, n) { if (mine[n] !== l.v0) sc = sweepScenario(sc, l.def, l.real, mine[n]); });
-          p = memo[j][id] = C.predictSome(x.m, sc, names);
+          p = memo[j][id] = C.predictSome(x.m, ms(sc), names);
         }
         c0 += x.share * p[names[0]]; c1 += x.share * p[names[1]]; h += x.share * p[names[2]];
       });
       return {clg: Math.max(c0, c1) * gfa * cf, htg: h * gfa * hf};
     }
     var r = C.optimize(levers, evaluate, {clg: isNaN(tc) ? null : tc / 100, htg: isNaN(th) ? null : th / 100});
-    var failed = ms.filter(function (x) { return C.failedTest(x.m, x.type, x.sc); }).map(function (x) { return x.type; });
+    var failed = ms.filter(function (x) { return C.failedTest(x.m, x.type, ms(x.sc)); }).map(function (x) { return x.type; });
     o.result = {hash: optHash(), r: r, levers: levers, failed: failed.length ? failed : null};
   }
 
@@ -1990,6 +2093,11 @@
 
   function designConditionsCard() {
     var st = stationById(S.station), dd = st.design_days;
+    if (st.global && !dd) {
+      loadGlobalDD(st.id);
+      return '<div class="card"><h2>Design conditions · ' + esc(st.label) + '</h2><p class="sub">' +
+        (GDD_LOADING[st.id] === 'error' ? 'The design-day file for this location could not be loaded.' : 'Loading the design days…') + '</p></div>';
+    }
     function row(key, sel) {
       var r = dd[key];
       if (!r) return '';
@@ -2181,7 +2289,7 @@
   var FLAME = '<svg class="ico-s" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 22c4 0 7-3 7-7 0-5-4-7-5-12-3 2-4 5-4 7-1-1-2-2-2-4-2 2-3 5-3 9 0 4 3 7 7 7z"/></svg>';
 
   // ASHRAE 169 climate zone descriptors: thermal (1-8) and moisture (A/B/C).
-  var ZONE_TEMP = {1: 'very hot', 2: 'hot', 3: 'warm', 4: 'mixed', 5: 'cool', 6: 'cold', 7: 'very cold', 8: 'subarctic'};
+  var ZONE_TEMP = {0: 'extremely hot', 1: 'very hot', 2: 'hot', 3: 'warm', 4: 'mixed', 5: 'cool', 6: 'cold', 7: 'very cold', 8: 'subarctic'};
   var ZONE_MOIST = {A: 'humid', B: 'dry', C: 'marine'};
   function climateNote(z) {
     var t = ZONE_TEMP[z.charAt(0)], m = ZONE_MOIST[z.charAt(1)];
@@ -2219,11 +2327,9 @@
         (u.desc ? '<span class="t-desc">' + esc(u.desc) + '</span>' : '') + (on ? '<span class="t-check">Selected</span>' : '') + '</button>';
     }).join('') + '</div></fieldset>';
     var st = stationById(S.station);
-    h += '<div class="q loc"><label for="f-station">Where is it?</label><div class="loc-row"><select id="f-station">' +
-      D.stations.map(function (s) {
-        return '<option value="' + s.id + '"' + (s.id === S.station ? ' selected' : '') + '>' + esc(s.label) + '</option>';
-      }).join('') + '</select><p class="climate">' + esc(climateNote(st.climate_zone_stat)) + '</p></div>' +
-      '<p class="hint">The nearest of the weather stations with ASHRAE design data. Typical envelope values follow its climate zone.</p></div>';
+    h += '<div class="q loc"><label for="f-station">Where is it?</label><div class="loc-row">' + locationField('f-station', S.station) +
+      '<p class="climate">' + esc(climateNote(st.climate_zone_stat)) + '</p></div>' +
+      '<p class="hint">Any of ' + (LL.rows.length || D.stations.length).toLocaleString('en-US') + ' weather stations worldwide with ASHRAE design data. Typical envelope values follow its climate zone.</p></div>';
     h += '<div class="start-actions"><a class="btn primary big" href="#workspace">Next: Describe your building →</a></div>';
     h += '</section></div>';
     return h;
@@ -2554,9 +2660,9 @@
   // added hour by hour: its highest hour is the coincident peak.
   function zoneFor(stationId) {
     var z = stationById(stationId).climate_zone_stat;
-    return envZones().indexOf(z) >= 0 ? z : z.charAt(0);
+    return envZones().indexOf(z) >= 0 || z.charAt(0) === '0' ? z : z.charAt(0);
   }
-  function campusStation() { return (S.campus.station && stationById(S.campus.station).id === S.campus.station) ? S.campus.station : S.station; }
+  function campusStation() { return (S.campus.station && okStationId(S.campus.station)) ? S.campus.station : S.station; }
   function campusSc(b) {
     var st = campusStation(), sc;
     if (b.sc && b.sc.station === st) sc = JSON.parse(JSON.stringify(b.sc));
@@ -2638,8 +2744,7 @@
       '<a class="btn" href="#workspace">Back to editing</a></header><div class="wrap cmp-body"><h1 class="cmp-title">Campus</h1>' +
       '<p class="sub">Add each building served by the same plant. Each uses the typical inputs for its type and location, at the size you give, or the inputs it had in the workspace. ' +
       'Design condition: cooling ' + S.coolPct + '%, heating ' + S.heatPct + '%. System allowances are not included.</p>' +
-      '<div class="cp-loc"><label for="f-cp-station">Location</label><select id="f-cp-station">' + D.stations.map(function (s) {
-        return '<option value="' + s.id + '"' + (s.id === st ? ' selected' : '') + '>' + esc(s.label) + '</option>'; }).join('') + '</select></div>';
+      '<div class="cp-loc"><label for="f-cp-station">Location</label>' + locationField('f-cp-station', st) + '</div>';
     var aU = isIP() ? 'ft²' : 'm²', conv = function (m2) { return isIP() ? Math.round(m2 * C.FT2_PER_M2) : Math.round(m2); };
     h += '<section class="card"><div class="scroll-x"><table class="t cp-t"><thead><tr><th>Building</th><th>Type</th><th>Floor area (' + aU + ')</th><th>Floors</th>' +
       '<th class="num">Cooling (' + uC() + ')</th><th class="num">Heating (' + uH() + ')</th><th>Source</th><th><span class="sr">Remove</span></th></tr></thead><tbody>';
@@ -3157,7 +3262,7 @@
     if (res.mixed) ho = res.worstHoldout != null ? {worst_governing_p95_pct: res.worstHoldout} : null;
     var h = '<div class="wrap rp"><div class="rp-head"><h2 class="rp-title">Results</h2>' +
       (g ? '<span class="badge-src ' + (ep ? 'ep' : (g.failed ? 'ind' : 'sur')) + '">' + (ep ? 'Full simulation · EnergyPlus' + runs : g.failed ? srcText(g) :
-        'Instant estimate' + (res.mixed ? ' · ' + nUse + ' models' : '') +
+        'Instant estimate' + (standinOf(S.station) ? ' · stand-in' : '') + (res.mixed ? ' · ' + nUse + ' models' : '') +
         (ho && ho.worst_governing_p95_pct != null ? ' · within ~' + fmt(Math.ceil(ho.worst_governing_p95_pct), 0) + '%' : '')) + '</span>' : '<span class="badge-src none">No instant estimate</span>') +
       '<span class="ws-sp"></span>' +
       '<button type="button" class="btn' + (g && g.failed && !ep ? ' primary' : '') + '" id="b-run"' + (engineOn && !S.running ? '' : ' disabled') + '>' +
@@ -3167,8 +3272,9 @@
     if (!engineOn) h += '<p class="sub">' + esc((S.engine && S.engine.reason) || '') + '</p>';
     if (S.runError) h += '<div class="note bad">' + esc(S.runError) + '</div>';
     if (g) {
-      if (g.source === 'surrogate') h += res.mixed ? mixedNotes(res) : surrogateNotes(res, g);
+      if (g.source === 'surrogate') h += standinNote(S.station) + (res.mixed ? mixedNotes(res) : surrogateNotes(res, g));
       else if (res.mixed) h += '<div class="note info">One EnergyPlus run per use, each as the whole building; the runs are weighted by share and added hour by hour on every design day, so these are the building\'s coincident peaks.</div>';
+      if (g.source === 'energyplus') h += crossCheckHtml(res);
       if (g.cf !== 1 || g.hf !== 1) h += '<div class="note info">Includes sizing factors: cooling ×' + fmt(g.cf, 2) + ', heating ×' + fmt(g.hf, 2) + '.</div>';
       if (b && b.source !== g.source) h += '<div class="note warn">Your baseline and these results come from different sources (' + b.source + ' vs ' + g.source + '). Compare like with like before quoting the difference.</div>';
     } else h += '<div class="note warn">' + (res.mixUse ? '<b>' + esc(typeLabel(res.mixUse)) + ':</b> ' : '') + noResultHtml(res) + (S.baseline && engineOn ? '<p class="sub">The comparison with your baseline appears once this scenario has a result.</p>' : '') + '</div>';
@@ -3500,6 +3606,18 @@
 
   function onChange(e) {
     var t = e.target;
+    // Location boxes hold a label; the state keeps the station id.
+    if (t.classList && t.classList.contains('loc-in')) {
+      var lid = locationIdFor(t.value);
+      t.classList.toggle('bad', !lid);
+      if (!lid) {
+        if (t.id === 's-station') { S.setup.station = ''; S.setup.locText = t.value; refreshTop(); }
+        return;
+      }
+      if (t.id === 's-station') { S.setup.station = lid; if (setupValid(S.setup)) { applySetup(S.setupDone ? 'station' : null); render(); } else refreshTop(); return; }
+      if (t.id === 'f-cp-station') { S.campus.station = lid; render(); return; }
+      if (t.id === 'f-station') { S.station = lid; S.czOverride = null; S.ep = null; S.baseline = null; resetScenario(); renderInputs(); render(); return; }
+    }
     var sk = {'s-station': 'station', 's-gfa': 'gfa', 's-floors': 'floors', 's-type': 'type'}[t.id];
     if (sk) {
       S.setup[sk] = t.value;
@@ -3661,6 +3779,7 @@
     ? {available: true, version: window.EPBrowser.version, where: 'browser'}
     : {available: false, reason: 'EnergyPlus runs in the browser and needs a current Chrome, Edge, Firefox or Safari.'};
   // Views are rebuilt on every route, so listen on the document.
+  locationList();
   document.addEventListener('input', function (e) { onInput(e); onOptInput(e); });
   document.addEventListener('change', function (e) {
     if (e.target.getAttribute && e.target.getAttribute('data-proj') === 'open') {

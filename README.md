@@ -213,6 +213,19 @@ Then open `diag1\eplusout.err` and look for the `** Severe  **` lines.
   - The IDF, for anyone who wants to inspect or rerun it.
 - **Sizing factors.** Default 1.0 and applied visibly. Results always show whether a factor is included.
 
+## Locations worldwide
+
+The location box searches **1,671 weather stations in every WMO region**: each station in the [DOE EnergyPlus weather library](https://energyplus-weather.s3.amazonaws.com/) that has all eight ASHRAE design days (one per WMO number). Built by `python3 engine/fetch_weather_global.py`, which writes `engine/weather/global/<id>.json`, `engine/stations_global.json` and `web/data/loads-locations.js`.
+
+- **Climate zone (ASHRAE 169).** The thermal number 0–8 is computed from each station's ASHRAE Handbook degree days (HDD 18.3 °C, CDD 10 °C) with the 2021 IECC Table C301.3 thresholds, which the IECC took from ANSI/ASHRAE 169-2013. The 169 moisture tests need monthly precipitation, which these files lack. The letter therefore comes from the file's own ASHRAE zone, or else from its Köppen class (group B = dry). This is flagged for checking against the standard (`engine/lib/locations.py`). For the 27 trained stations it gives the same zone as before.
+- **EnergyPlus** always runs with the location's own design days, in the browser or natively.
+- **Instant estimates** come from a trained model. A location without one uses a **stand-in**: the trained station in the same thermal zone, with the same moisture letter where possible and otherwise the closest heating 99.6%, cooling 0.4% dry-bulb and 0.4% dew-point conditions.
+  - The page says so, lists those differences, and notes that the model's tested error applies at the stand-in, not here.
+  - Southern-hemisphere locations are estimated with the building mirrored north–south (`core.js mirrorNS`, `features.mirror_ns`).
+  - Zone 0 (72 locations, e.g. Singapore) has no trained station, so it has no instant estimate, only EnergyPlus. Its envelope defaults are the zone 1 values, labelled as such.
+- **Cross-check.** After an EnergyPlus run, the results show EnergyPlus against the instant (or stand-in) estimate for each design day.
+- **Annual runs** for global stations download the `.epw` on demand. That needs `python3 server.py`; the hosted copy carries design days only.
+
 ### Known limitations (read before using for sizing)
 
 - One representative space type per floor plate; mixed-use buildings need separate runs or blending.
@@ -221,7 +234,8 @@ Then open `diag1\eplusout.err` and look for the `** Severe  **` lines.
 - Ideal loads stand in for a real system: no fan heat, duct gains or reheat. Add these per system type, or apply a sizing factor.
 - Infiltration is a constant whole-building air-change rate distributed by exterior wall area.
 - The design data in the DOE weather files is **ASHRAE 2009**. For current values (2021 Handbook), replace the `.ddy` files with ones built from the licensed ASHRAE Climatic Design Conditions data. The parser reads any EnergyPlus `.ddy` with the standard object names.
-- The weather file's climate zone is computed from the data and can differ from the code (county) zone in ASHRAE 169; the page asks you to confirm it.
+- The climate zone is computed from the station's degree days (see Locations worldwide) and can differ from the code (county) zone in ASHRAE 169; the page shows it and lets you override it.
+- Stand-in estimates outside the 27 trained stations carry an unmeasured extra error from the different design conditions. Use EnergyPlus for those locations.
 
 ## Defaults and where they come from
 
@@ -300,6 +314,7 @@ load-reduction-tool/
   web/data/loads-data.js    stations + design conditions, defaults, design space (built by engine/build_data.py)
   web/data/loads-surrogate.js  index of trained models (built by engine/fit_surrogate.py; absent until trained)
   web/data/surrogates/      one file per trained model, loaded on demand
+  web/data/loads-locations.js  global location search list (built by engine/fetch_weather_global.py)
   engine/
     run_scenario.py         one scenario → EnergyPlus → JSON
     batch.py                Latin-hypercube training runs
@@ -308,9 +323,11 @@ load-reduction-tool/
     validation/             validate.py reports (report.md, report.json)
     build_data.py           publish station/defaults data for the page
     fetch_weather.py        download .ddy/.stat files listed in stations.json
+    fetch_weather_global.py global location list: weather/global/*.json, stations_global.json, web/data/loads-locations.js
     archetypes.json         defaults with sources
     variables.json          surrogate design space
     stations.json           27 US stations (DOE EnergyPlus weather library)
+    stations_global.json    1,671 stations worldwide with ASHRAE 169 zones and stand-ins (generated)
     weather/                committed .ddy/.stat files
     lib/                    weather parsing, scenario resolution, IDF builder, results parser, features
     tests/                  python3 -m unittest discover -s engine/tests -t engine

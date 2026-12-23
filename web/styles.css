@@ -1072,3 +1072,13 @@ body[data-view="compare"] > .top, body[data-view="campus"] > .top { display: non
 .rk-text b > .tag:first-child, .checklist b > .tag:first-child { margin: 0 6px 0 0; vertical-align: 1px; }
 .rk-text .mu-tag, .checklist .mu-tag { display: inline-flex; align-items: center; gap: 4px; color: var(--ink); }
 .rk-text .mu-tag .dot, .checklist .mu-tag .dot { width: 7px; height: 7px; }
+
+/* Location search (any of the global stations) */
+.loc-in { min-height: 44px; font: 500 16px var(--font); color: var(--ink); border: 1px solid var(--border-strong); border-radius: var(--radius-control);
+  padding: 0 10px; background: var(--surface); box-sizing: border-box; width: min(100%, 420px); }
+.loc-in.bad { border-color: var(--bad); background: var(--bad-bg); }
+.cp-loc .loc-in { min-height: 40px; }
+.sf .loc-in { width: 100%; }
+.xcheck { margin-top: 12px; }
+.xcheck summary { cursor: pointer; padding: 4px 0; }
+.xcheck td.num.bad { font-weight: 700; }

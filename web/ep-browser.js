@@ -60,7 +60,13 @@
     return pyLoading;
   }
 
-  async function station(P, stem, annual, status) {
+  async function station(P, stem, annual, status, isGlobal) {
+    if (isGlobal && !stationFiles[stem]) {
+      // A global-list station: one JSON with its design days (engine/weather/global).
+      P.p.FS.mkdirTree('/engine/weather/global');
+      P.p.FS.writeFile('/engine/weather/global/' + stem + '.json', await get('engine/weather/global/' + stem + '.json'));
+      stationFiles[stem] = true;
+    }
     if (!stationFiles[stem]) {
       var t = await Promise.all([get('engine/weather/' + stem + '.ddy'), get('engine/weather/' + stem + '.stat')]);
       P.p.FS.writeFile('/engine/weather/' + stem + '.ddy', t[0]);
@@ -109,9 +115,15 @@
     var P = await loadPython(status);
     var annual = !!body.annual, user = Object.assign({}, body);
     delete user.annual;
-    var stem = P.stations[user.station];
+    var stem = P.stations[user.station], isGlobal = false;
+    if (!stem && /^[A-Za-z0-9][A-Za-z0-9_.\-]*$/.test(user.station || '')) { stem = user.station; isGlobal = true; }
     if (!stem) return {ok: false, code: 'bad_input', error: 'Unknown station ' + user.station};
-    await station(P, stem, annual, status);
+    try { await station(P, stem, annual, status, isGlobal); } catch (e) {
+      if (isGlobal && annual) return {ok: false, code: 'no_weather', error: 'The full-year weather file for this location is ' +
+        'only available when the page runs from python server.py (the hosted copy carries design days only).'};
+      if (isGlobal) return {ok: false, code: 'bad_input', error: 'Unknown station ' + user.station};
+      throw e;
+    }
     var id = ++seq;
     P.p.globals.set('req_json', JSON.stringify(user));
     var prep = JSON.parse(P.p.runPython(

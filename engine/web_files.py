@@ -5,7 +5,9 @@ The in-browser runner (web/ep-browser.js) runs this engine's own Python
 /engine/<path>:
   - the Python and JSON the model builder reads (listed in manifest.json),
   - the station's .ddy/.stat, and for annual runs its TMY3 .epw (the DOE
-    weather host sends no CORS headers, so the page can't fetch it directly).
+    weather host sends no CORS headers, so the page can't fetch it directly),
+  - for a station of the global list, weather/global/<id>.json (design days,
+    site and ground temperatures; built by fetch_weather_global.py).
 
 Both servers serve /engine/ through resolve() so they agree on what is
 exposed; nothing outside these files is reachable.
@@ -55,9 +57,15 @@ def resolve(rel):
         if stem in stems.values() and ext in ('.ddy', '.stat'):
             p = os.path.join(HERE, 'weather', parts[1])
             return p if os.path.isfile(p) else None
+    if len(parts) == 3 and parts[:2] == ['weather', 'global'] and NAME.match(parts[2]):
+        stem, ext = os.path.splitext(parts[2])
+        p = os.path.join(HERE, 'weather', 'global', parts[2])
+        return p if ext == '.json' and os.path.isfile(p) else None
     if len(parts) == 3 and parts[:2] == ['weather', 'epw'] and NAME.match(parts[2]):
         stem, ext = os.path.splitext(parts[2])
         sid = next((k for k, v in stems.items() if v == stem), None)
+        if not sid and os.path.isfile(os.path.join(HERE, 'weather', 'global', stem + '.json')):
+            sid = stem      # a global station: its id is its file stem
         if sid and ext == '.epw':
             import run_scenario
             return run_scenario.epw_path(sid)
@@ -77,6 +85,9 @@ def build_site(dest, with_epw=True):
     for stem in _stations().values():
         for ext in ('.ddy', '.stat'):
             shutil.copy2(os.path.join(HERE, 'weather', stem + ext), os.path.join(eng, 'weather', stem + ext))
+    # Design days for every global station (small). Their .epw files are not
+    # copied (about 1.6 MB each), so annual runs for them need python server.py.
+    shutil.copytree(os.path.join(HERE, 'weather', 'global'), os.path.join(eng, 'weather', 'global'))
     if with_epw:
         for stem in _stations().values():
             shutil.copy2(resolve('weather/epw/%s.epw' % stem), os.path.join(eng, 'weather', 'epw', stem + '.epw'))

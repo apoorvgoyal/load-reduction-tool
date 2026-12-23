@@ -41,17 +41,39 @@
         sc[k] = t[k].value; prov[k] = t[k].source; verify[k] = !!t[k].verify;
       }
     });
-    var env = arch.envelope_by_climate_zone[cz];
+    // ASHRAE 169 zone 0 has no envelope defaults yet: zone 1 values, said so
+    // in the provenance (engine/lib/scenario.py resolve does the same).
+    var envCz = cz, note = '';
+    if (!arch.envelope_by_climate_zone[cz] && typeof cz === 'string' && cz.charAt(0) === '0' &&
+        arch.envelope_by_climate_zone['1' + cz.slice(1)]) {
+      envCz = '1' + cz.slice(1); note = '; zone ' + cz + ' has no defaults here, zone ' + envCz + ' values used';
+    }
+    var env = arch.envelope_by_climate_zone[envCz];
     if (env) {
       Object.keys(env).forEach(function (k) {
         sc[k] = env[k];
-        prov[k] = arch.envelope_by_climate_zone._source + ' [CZ ' + cz + ']';
+        prov[k] = arch.envelope_by_climate_zone._source + ' [CZ ' + envCz + note + ']';
         verify[k] = !!arch.envelope_by_climate_zone._verify;
       });
     }
     sc.type = type;
     sc.climate_zone = cz;
     return {scenario: sc, provenance: prov, verify: verify};
+  }
+
+  // The same building mirrored north-south, for estimating a southern-hemisphere
+  // location with a model trained at a northern station: each facade keeps its
+  // exposure to the sun (the equator-facing side stays equator-facing; east and
+  // west stay put). Azimuth az becomes 180 - az, i.e. north_axis -> -north_axis,
+  // and the north and south adiabatic flags swap. engine/lib/features.py mirror_ns.
+  function mirrorNS(sc) {
+    var o = {};
+    Object.keys(sc).forEach(function (k) { o[k] = sc[k]; });
+    o.north_axis_deg = (360 - (sc.north_axis_deg || 0)) % 360;
+    o.adiabatic_wall_n = sc.adiabatic_wall_s; o.adiabatic_wall_s = sc.adiabatic_wall_n;
+    if (o.adiabatic_wall_n === undefined) delete o.adiabatic_wall_n;
+    if (o.adiabatic_wall_s === undefined) delete o.adiabatic_wall_s;
+    return o;
   }
 
   // Physics-shaped features per m2 of floor area (see engine/lib/features.py).
@@ -578,7 +600,7 @@
   }
 
   var api = {
-    FEATURES: FEATURES, defaults: defaults, features: features, expand: expand, predict: predict, predictFeatures: predictFeatures, failedTest: failedTest, breakdown: breakdown, COMPONENTS: COMPONENTS, predictSome: predictSome, optimize: optimize,
+    FEATURES: FEATURES, defaults: defaults, features: features, mirrorNS: mirrorNS, expand: expand, predict: predict, predictFeatures: predictFeatures, failedTest: failedTest, breakdown: breakdown, COMPONENTS: COMPONENTS, predictSome: predictSome, optimize: optimize,
     surrogateResult: surrogateResult, energyplusResult: energyplusResult, governing: governing, blendResults: blendResults,
     KW_PER_TON: KW_PER_TON, MBH_PER_KW: MBH_PER_KW, CFM_PER_M3S: CFM_PER_M3S, FT2_PER_M2: FT2_PER_M2
   };
