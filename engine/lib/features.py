@@ -54,6 +54,22 @@ def facades(sc):
     return out
 
 
+def mirror_ns(sc):
+    """The same building mirrored north-south (web/core.js mirrorNS): for
+    estimating a southern-hemisphere location with a model trained at a
+    northern station. Azimuth az becomes 180 - az (north_axis -> -north_axis),
+    so the equator-facing side stays equator-facing and east and west stay;
+    the north and south adiabatic flags swap."""
+    o = dict(sc)
+    o['north_axis_deg'] = (360.0 - (sc.get('north_axis_deg') or 0.0)) % 360.0
+    for a, b in (('adiabatic_wall_n', 'adiabatic_wall_s'), ('adiabatic_wall_s', 'adiabatic_wall_n')):
+        if b in sc:
+            o[a] = sc[b]
+        else:
+            o.pop(a, None)
+    return o
+
+
 def features(sc):
     """Map a resolved scenario to the surrogate feature vector."""
     n, gfa, h = sc['n_floors'], sc['gfa_m2'], sc['floor_to_floor_m']

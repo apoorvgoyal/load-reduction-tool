@@ -2876,6 +2876,22 @@ var LOADS_DATA = {
     "oa_unoccupied_fraction",
     "hvac_start_before_occ_h"
    ]
+  },
+  "extended": {
+   "_readme": "Extension used by batch.py --extended and validate.py --extended-n (runs in runs/ext/ and runs/test/ext/). Same as sampled, except: floor plates up to 10,000 m2, and each adiabatic surface (four walls by compass side, roof, ground floor) set independently with adiabatic_probability. Design-space bounds, not defaults.",
+   "floor_plate_m2": {
+    "min": 500,
+    "max": 10000
+   },
+   "adiabatic_probability": 0.25,
+   "adiabatic_inputs": [
+    "adiabatic_wall_n",
+    "adiabatic_wall_e",
+    "adiabatic_wall_s",
+    "adiabatic_wall_w",
+    "adiabatic_roof",
+    "adiabatic_floor"
+   ]
   }
  },
  "fields": {

@@ -23,7 +23,7 @@ _DD_PATTERNS = [
 DESIGN_DAY_KEYS = [k for k, _ in _DD_PATTERNS]
 
 
-def _read_text(path):
+def read_text(path):
     # .ddy/.stat files contain Latin-1 degree signs.
     with open(path, 'rb') as f:
         return f.read().decode('latin-1')
@@ -85,7 +85,10 @@ def parse_ddy(path):
     Each design day keeps the verbatim field list (for writing back to IDF) and
     a decoded summary used for display.
     """
-    text = _read_text(path)
+    return parse_ddy_text(read_text(path))
+
+
+def parse_ddy_text(text):
     objs = parse_idf_objects(text)
     out = {'location': None, 'dst': None, 'design_days': {}, 'source_note': None}
     m = re.search(r'Data Source=([^\r\n]+)', text)
@@ -129,7 +132,10 @@ def parse_ddy(path):
 
 def parse_stat(path):
     """Extract ASHRAE climate zone and monthly 0.5 m ground temperatures."""
-    text = _read_text(path)
+    return parse_stat_text(read_text(path))
+
+
+def parse_stat_text(text):
     out = {'climate_zone': None, 'ground_temps_0p5m': None}
     m = re.search(r'Climate type "([0-9][A-C]?)" \(ASHRAE Standards? [^)]*Climate Zone\)', text)
     if m:

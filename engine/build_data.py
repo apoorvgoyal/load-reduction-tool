@@ -16,11 +16,8 @@ from lib import scenario, weather  # noqa: E402
 OUT_JS = os.path.join(os.path.dirname(HERE), 'web', 'data', 'loads-data.js')
 
 
-def station_record(st):
-    stem = os.path.basename(st['path'])
-    base = os.path.join(HERE, 'weather', stem)
-    ddy = weather.parse_ddy(base + '.ddy')
-    stat = weather.parse_stat(base + '.stat')
+def design_days_ui(ddy):
+    """The design-day table the page shows (also stored with each global station)."""
     dds = {}
     for key in weather.DESIGN_DAY_KEYS:
         d = ddy['design_days'].get(key)
@@ -36,6 +33,15 @@ def station_record(st):
         elif ht == 'dewpoint':
             rec['dp_c'] = d['humidity_value']
         dds[key] = rec
+    return dds
+
+
+def station_record(st):
+    stem = os.path.basename(st['path'])
+    base = os.path.join(HERE, 'weather', stem)
+    ddy = weather.parse_ddy(base + '.ddy')
+    stat = weather.parse_stat(base + '.stat')
+    dds = design_days_ui(ddy)
     loc = ddy['location']
     return {
         'id': st['id'], 'label': st['label'], 'file': stem,

@@ -169,7 +169,7 @@ class DefaultsParityTests(unittest.TestCase):
     def test_defaults_match_python(self):
         arch = scenario.load_archetypes()
         data = {'archetypes': arch}
-        combos = [(t, cz) for t in arch['types'] for cz in ('2A', '5A', '7')]
+        combos = [(t, cz) for t in arch['types'] for cz in ('0A', '2A', '5A', '7')]
         script = ("var C=require(%r);var d=%s;console.log(JSON.stringify(%s.map(function(c){"
                   "return C.defaults(d,c[0],c[1]).scenario;})));") % (
             os.path.join(TOOL, 'web', 'core.js'), json.dumps(data), json.dumps(combos))

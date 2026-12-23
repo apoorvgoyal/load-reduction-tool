@@ -95,7 +95,7 @@ class ScenarioError(ValueError):
     pass
 
 
-def resolve(user, stat_climate_zone=None, archetypes=None):
+def resolve(user, stat_climate_zone=None, archetypes=None, stat_zone_source=None):
     """Merge defaults and user inputs. Returns (scenario, provenance)."""
     arch = archetypes or load_archetypes()
     t = user.get('type', 'office')
@@ -105,7 +105,13 @@ def resolve(user, stat_climate_zone=None, archetypes=None):
         raise ScenarioError('station is required')
     cz = user.get('climate_zone') or stat_climate_zone
     env_table = arch['envelope_by_climate_zone']
-    if cz not in env_table:
+    env_cz, env_note = cz, ''
+    if cz not in env_table and isinstance(cz, str) and cz[:1] == '0' and ('1' + cz[1:]) in env_table:
+        # ASHRAE 169 zone 0 (extremely hot) has no envelope defaults here yet:
+        # zone 1 defaults are used and said so in the provenance.
+        env_cz = '1' + cz[1:]
+        env_note = '; zone %s has no defaults here, zone %s values used' % (cz, env_cz)
+    if env_cz not in env_table:
         raise ScenarioError('no envelope defaults for climate zone %r' % cz)
 
     sc, prov = {}, {}
@@ -119,13 +125,14 @@ def resolve(user, stat_climate_zone=None, archetypes=None):
         if isinstance(spec, dict) and 'value' in spec:
             sc[k] = spec['value']
             prov[k] = spec['source']
-    for k, v in env_table[cz].items():
+    for k, v in env_table[env_cz].items():
         sc[k] = v
-        prov[k] = env_table['_source'] + ' [CZ %s]' % cz
+        prov[k] = env_table['_source'] + ' [CZ %s%s]' % (env_cz, env_note)
     sc['type'] = t
     sc['station'] = user['station']
     sc['climate_zone'] = cz
-    prov['climate_zone'] = 'user' if user.get('climate_zone') else 'station .stat file (algorithmic)'
+    prov['climate_zone'] = 'user' if user.get('climate_zone') else (
+        'ASHRAE 169 (engine/lib/locations.py)' if stat_zone_source == '169' else 'station .stat file (algorithmic)')
 
     for k, v in user.items():
         if k not in FIELDS:
