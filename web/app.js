@@ -2952,6 +2952,11 @@
     return {name: 'Baseline', type: S.baseline.type || sc.type || S.type, station: S.baseline.station || sc.station || S.station,
       czOverride: S.baseline.czOverride || null, sc: sc, ep: S.baseline.ep};
   }
+  // An option's name, tagged so renaming it updates every mention in place.
+  function optName(o) {
+    var i = S.compare.indexOf(o);
+    return '<span data-opt="' + (i < 0 ? 'b' : i) + '">' + esc(o.name) + '</span>';
+  }
   function cmpResult(o) {
     var res = resultFor(o.sc, o.ep);
     return res.source === 'none' ? null : governed(res, o.sc);
@@ -2966,10 +2971,10 @@
     if (!g || !g0) return '';
     var cool = kind === 'cooling', conv = cool ? capC : capH, dp = cool && isIP() ? 1 : 0, unit = cool ? uC() : uH();
     var d = conv(cool ? g.clg : g.htg) - conv(cool ? g0.clg : g0.htg);
-    if (Math.abs(d) < Math.pow(10, -dp) / 2) return '<span class="dchip same">Same as ' + esc(name0) + '</span>';
+    if (Math.abs(d) < Math.pow(10, -dp) / 2) return '<span class="dchip same">Same as ' + name0 + '</span>';
     var c1 = plantCost(kind, cool ? g.clg : g.htg), c0 = plantCost(kind, cool ? g0.clg : g0.htg), dc = c1 != null && c0 != null ? c1 - c0 : null;
     return '<span class="dchip ' + (d < 0 ? 'down' : 'up') + '">' + (d < 0 ? '▼ ' : '▲ ') + fmt(Math.abs(d), dp) + ' ' + unit +
-      ' (' + pctChange(cool ? g.clg : g.htg, cool ? g0.clg : g0.htg) + ')' + (dc != null && Math.round(dc) !== 0 ? ' · ' + (dc < 0 ? '−' : '+') + '$' + fmt(Math.abs(dc), 0) : '') + ' vs ' + esc(name0) + '</span>';
+      ' (' + pctChange(cool ? g.clg : g.htg, cool ? g0.clg : g0.htg) + ')' + (dc != null && Math.round(dc) !== 0 ? ' · ' + (dc < 0 ? '−' : '+') + '$' + fmt(Math.abs(dc), 0) : '') + ' vs ' + name0 + '</span>';
   }
   // One bar per option, all on the same scale, split by where the load comes from.
   function cmpBars(kind, gs) {
@@ -2983,11 +2988,11 @@
       if (!x.g) bar = '<span class="cmp-none">No result</span>';
       else if (bd) {
         var gross = bd.parts.reduce(function (t, p) { return t + p.w; }, 0);
-        bar = '<div class="stack cmp-stack" style="width:' + (w / max * 100) + '%" role="img" aria-label="' + esc(x.o.name) + ': ' +
+        bar = '<div class="stack cmp-stack" style="width:' + (w / max * 100) + '%" role="img" aria-label="Breakdown: ' +
           bd.parts.map(function (p) { return p.label + ' ' + fmt(p.w / gross * 100, 0) + '%'; }).join(', ') + '">' +
           bd.parts.map(function (p) { return '<span style="width:' + (p.w / gross * 100) + '%;background:' + p.shade + '" title="' + esc(p.label) + ' ' + fmt(p.w / gross * 100, 0) + '%"></span>'; }).join('') + '</div>';
       } else bar = '<div class="stack cmp-stack" style="width:' + (w / max * 100) + '%"><span style="width:100%;background:' + BD_SHADES[kind][1] + '"></span></div>';
-      h += '<div class="cmp-row"><span class="cmp-rl">' + esc(x.o.name) + '</span><div class="cmp-track">' + bar + '</div><span class="cmp-rv num">' +
+      h += '<div class="cmp-row"><span class="cmp-rl">' + optName(x.o) + '</span><div class="cmp-track">' + bar + '</div><span class="cmp-rv num">' +
         (x.g ? fmt(conv(w), dp) + ' ' + unit : '—') +
         (i && x.g && w0 && Math.abs(conv(w) - conv(w0)) >= Math.pow(10, -dp) / 2
           ? '<span class="cmp-pct ' + (w < w0 ? 'down' : 'up') + '">' + pctChange(w, w0) + '</span>' : '') + '</span></div>';
@@ -3026,9 +3031,9 @@
     var h = '<section class="card cmp-inputs"><div class="r-head"><h2>The options</h2><button type="button" class="btn text" id="b-cmp-all">' +
       (all ? 'Show only differences' : 'Show all inputs') + '</button></div>' +
       '<p class="sub">' + (opts.length < 2 ? 'Every input of this option.' : nDiff ? nDiff + ' input' + (nDiff === 1 ? '' : 's') + ' differ' + (nDiff === 1 ? 's' : '') +
-        '. Values that differ from ' + esc(opts[0].name) + ' are marked.' : 'All inputs are the same.') + '</p>';
+        '. Values that differ from ' + optName(opts[0]) + ' are marked.' : 'All inputs are the same.') + '</p>';
     if (!rows) return h + '</section>';
-    return h + '<div class="scroll-x"><table class="t cmp-t"><thead><tr><th>Input</th>' + opts.map(function (o) { return '<th>' + esc(o.name) + '</th>'; }).join('') +
+    return h + '<div class="scroll-x"><table class="t cmp-t"><thead><tr><th>Input</th>' + opts.map(function (o) { return '<th>' + optName(o) + '</th>'; }).join('') +
       '</tr></thead><tbody>' + rows + '</tbody></table></div></section>';
   }
   function compareView() {
@@ -3042,7 +3047,7 @@
       '<a class="btn" href="#workspace">Back to editing</a></header><div class="wrap cmp-body"><h1 class="cmp-title">Compare options</h1>';
     if (!gs.length) return h + '<p class="sub">Nothing saved yet. In the workspace, select <b>Save as baseline</b> for your starting point and <b>Save to compare</b> for each option you want to see side by side (up to ' + CMP_MAX + ').</p></div></div>';
     if (gs.length < 2 || (S.cmpAll && gs.length < 2)) S.cmpAll = gs.length < 2 ? true : S.cmpAll;
-    h += '<p class="sub">' + (gs.length < 2 ? 'Save another option in the workspace to compare it with this one. ' : 'Changes are shown against ' + (gs[0].base ? 'your baseline' : esc(gs[0].o.name)) + '. ') +
+    h += '<p class="sub">' + (gs.length < 2 ? 'Save another option in the workspace to compare it with this one. ' : 'Changes are shown against ' + (gs[0].base ? 'your baseline' : optName(gs[0].o)) + '. ') +
       'Design condition: cooling ' + S.coolPct + '%, heating ' + S.heatPct + '%.</p>';
     h += '<div class="cmp-cards" style="--n:' + gs.length + '">';
     gs.forEach(function (x, i) {
@@ -3056,7 +3061,7 @@
         var cool = kind === 'cooling', w = cool ? g.clg : g.htg, c = plantCost(kind, w);
         h += '<div class="cmp-peak ' + (cool ? 'cool' : 'heat') + '"><span class="cmp-pl">' + (cool ? SNOW + 'Cooling peak' : FLAME + 'Heating peak') + '</span>' +
           '<span class="cmp-pn">' + fmt(cool ? capC(w) : capH(w), cool && isIP() ? 1 : 0) + '<em>' + (cool ? uC() : uH()) + '</em></span>' +
-          (c != null ? '<span class="cmp-cost">Equipment $' + fmt(c, 0) + '</span>' : '') + (i ? cmpDelta(kind, g, gs[0].g, gs[0].o.name) : '') + '</div>';
+          (c != null ? '<span class="cmp-cost">Equipment $' + fmt(c, 0) + '</span>' : '') + (i ? cmpDelta(kind, g, gs[0].g, optName(gs[0].o)) : '') + '</div>';
       });
       h += '<div class="actions">' + (x.base ? '<button type="button" class="btn secondary" data-cmp-base-open="1">Open</button><button type="button" class="btn text" data-base-clear="1">Clear baseline</button>'
         : '<button type="button" class="btn secondary" data-cmp-open="' + x.idx + '">Open</button><button type="button" class="btn text" data-cmp-del="' + x.idx + '">Remove</button>') + '</div></article>';
@@ -3579,7 +3584,14 @@
     }
     if (t.getAttribute && t.getAttribute('data-cb') === 'name') { var cbn = S.campus.list[+t.getAttribute('data-i')]; if (cbn) { cbn.name = t.value; save(); } return; }
     var cn = t.id && t.id.match(/^cmp-name-(\d)$/);
-    if (cn) { if (S.compare[+cn[1]]) { S.compare[+cn[1]].name = t.value.trim() || 'Option ' + (+cn[1] + 1); save(); } return; }
+    if (cn) {
+      var co = S.compare[+cn[1]];
+      if (co) {
+        co.name = t.value.trim() || 'Option ' + (+cn[1] + 1); save();
+        [].forEach.call(document.querySelectorAll('[data-opt="' + cn[1] + '"]'), function (el) { el.textContent = co.name; });
+      }
+      return;
+    }
     var en = t.id && t.id.match(/^f-e-(\w+)$/);
     if (en && en[1] !== 'heatSource') {
       var ev = t.value;
