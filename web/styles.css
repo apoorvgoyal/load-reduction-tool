@@ -1082,3 +1082,7 @@ body[data-view="compare"] > .top, body[data-view="campus"] > .top { display: non
 .xcheck { margin-top: 12px; }
 .xcheck summary { cursor: pointer; padding: 4px 0; }
 .xcheck td.num.bad { font-weight: 700; }
+
+.cmp-pct { display: block; font-weight: 600; font-size: 12px; }
+.cmp-pct.down { color: var(--ok); }
+.cmp-pct.up { color: var(--heat-ink); }

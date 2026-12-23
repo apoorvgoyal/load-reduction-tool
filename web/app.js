@@ -2956,6 +2956,12 @@
     var res = resultFor(o.sc, o.ep);
     return res.source === 'none' ? null : governed(res, o.sc);
   }
+  // Signed percent change, from the unrounded loads.
+  function pctChange(w, w0) {
+    if (w == null || !w0) return '';
+    var p = (w - w0) / w0 * 100;
+    return (p < 0 ? '−' : '+') + fmt(Math.abs(p), 1) + '%';
+  }
   function cmpDelta(kind, g, g0, name0) {
     if (!g || !g0) return '';
     var cool = kind === 'cooling', conv = cool ? capC : capH, dp = cool && isIP() ? 1 : 0, unit = cool ? uC() : uH();
@@ -2963,7 +2969,7 @@
     if (Math.abs(d) < Math.pow(10, -dp) / 2) return '<span class="dchip same">Same as ' + esc(name0) + '</span>';
     var c1 = plantCost(kind, cool ? g.clg : g.htg), c0 = plantCost(kind, cool ? g0.clg : g0.htg), dc = c1 != null && c0 != null ? c1 - c0 : null;
     return '<span class="dchip ' + (d < 0 ? 'down' : 'up') + '">' + (d < 0 ? '▼ ' : '▲ ') + fmt(Math.abs(d), dp) + ' ' + unit +
-      (dc != null && Math.round(dc) !== 0 ? ' · ' + (dc < 0 ? '−' : '+') + '$' + fmt(Math.abs(dc), 0) : '') + ' vs ' + esc(name0) + '</span>';
+      ' (' + pctChange(cool ? g.clg : g.htg, cool ? g0.clg : g0.htg) + ')' + (dc != null && Math.round(dc) !== 0 ? ' · ' + (dc < 0 ? '−' : '+') + '$' + fmt(Math.abs(dc), 0) : '') + ' vs ' + esc(name0) + '</span>';
   }
   // One bar per option, all on the same scale, split by where the load comes from.
   function cmpBars(kind, gs) {
@@ -2971,7 +2977,8 @@
     var max = 0;
     gs.forEach(function (x) { if (x.g) max = Math.max(max, cool ? x.g.clg : x.g.htg); });
     var h = '<div class="cmp-chart"><h3>' + (cool ? SNOW + 'Cooling peak' : FLAME + 'Heating peak') + '</h3>';
-    gs.forEach(function (x) {
+    var w0 = gs[0].g && (cool ? gs[0].g.clg : gs[0].g.htg);
+    gs.forEach(function (x, i) {
       var w = x.g && (cool ? x.g.clg : x.g.htg), bd = x.g && groupedBreakdown(kind, x.g), bar;
       if (!x.g) bar = '<span class="cmp-none">No result</span>';
       else if (bd) {
@@ -2981,7 +2988,9 @@
           bd.parts.map(function (p) { return '<span style="width:' + (p.w / gross * 100) + '%;background:' + p.shade + '" title="' + esc(p.label) + ' ' + fmt(p.w / gross * 100, 0) + '%"></span>'; }).join('') + '</div>';
       } else bar = '<div class="stack cmp-stack" style="width:' + (w / max * 100) + '%"><span style="width:100%;background:' + BD_SHADES[kind][1] + '"></span></div>';
       h += '<div class="cmp-row"><span class="cmp-rl">' + esc(x.o.name) + '</span><div class="cmp-track">' + bar + '</div><span class="cmp-rv num">' +
-        (x.g ? fmt(conv(w), dp) + ' ' + unit : '—') + '</span></div>';
+        (x.g ? fmt(conv(w), dp) + ' ' + unit : '—') +
+        (i && x.g && w0 && Math.abs(conv(w) - conv(w0)) >= Math.pow(10, -dp) / 2
+          ? '<span class="cmp-pct ' + (w < w0 ? 'down' : 'up') + '">' + pctChange(w, w0) + '</span>' : '') + '</span></div>';
     });
     return h + '<ul class="cmp-key">' + BD_GROUPS[kind].map(function (gr, i) { return '<li><i style="background:' + BD_SHADES[kind][i] + '"></i>' + esc(gr[1]) + '</li>'; }).join('') + '</ul></div>';
   }
@@ -3184,7 +3193,7 @@
         var d = v - (cool ? capC(ref.clg) : capH(ref.htg));
         var c0 = plantCost(kind, cool ? ref.clg : ref.htg), c1 = plantCost(kind, w), dc = c0 != null && c1 != null ? c1 - c0 : null;
         chip = Math.abs(d) < Math.pow(10, -dp) / 2 ? '' : '<span class="dchip ' + (d < 0 ? 'down' : 'up') + '">' + (d < 0 ? '▼ ' : '▲ ') + fmt(Math.abs(d), dp) +
-          (dc != null && Math.round(dc) !== 0 ? ' · ' + (dc < 0 ? '−' : '+') + '$' + fmt(Math.abs(dc), 0) : '') + ' vs ' + refName + '</span>';
+          ' (' + pctChange(w, cool ? ref.clg : ref.htg) + ')' + (dc != null && Math.round(dc) !== 0 ? ' · ' + (dc < 0 ? '−' : '+') + '$' + fmt(Math.abs(dc), 0) : '') + ' vs ' + refName + '</span>';
       }
       var bd = groupedBreakdown(kind, g), bar = '';
       if (bd) {
